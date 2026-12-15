@@ -13,7 +13,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 typst = "0.15.1"
 typst-ide = "0.15.1"
-typst-kit = { version = "0.15.1", features = ["embedded-fonts", "scan-fonts", "system-files", "universe-packages", "system-downloader", "datetime", "emit-diagnostics"] }
+typst-kit = { version = "0.15.1", features = ["embedded-fonts", "scan-fonts", "system-files", "universe-packages", "system-downloader", "datetime", "emit-diagnostics", "watcher"] }
 typst-layout = "0.15.1"
 typst-pdf = "0.15.1"
 typst-render = "0.15.1"

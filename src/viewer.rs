@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use eframe::egui::{
@@ -26,9 +26,6 @@ const PAGE_PIXELS: f32 = 2560.0;
 
 /// How often to check for a new GIF frame that is not ready yet.
 const FRAME_POLL: Duration = Duration::from_millis(4);
-
-/// How often `--watch` looks for changed files.
-const WATCH_POLL: Duration = Duration::from_millis(250);
 
 /// The whole texture.
 const FULL_UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -181,43 +178,52 @@ fn draw_gif(
         .image(texture, target, FULL_UV, Color32::WHITE);
 }
 
-/// Detects changes to the files a deck uses by comparing modification times.
+/// Watches the files a deck uses on a background thread (with typst-kit's
+/// watcher, as `typst watch` does) and wakes the UI when one changes.
+///
+/// After each change the thread waits for the file list of the next compile.
+/// Events that arrive while the deck compiles stay queued, so none are lost.
 struct Watcher {
-    paths: Vec<PathBuf>,
-    stamps: Vec<Option<SystemTime>>,
-    last_check: Instant,
+    deps: Sender<Vec<PathBuf>>,
+    changed: Receiver<()>,
 }
 
 impl Watcher {
-    fn new(paths: Vec<PathBuf>) -> Self {
-        let stamps = Self::stamp(&paths);
-        Self {
-            paths,
-            stamps,
-            last_check: Instant::now(),
-        }
+    fn start(ctx: egui::Context, deps: Vec<PathBuf>) -> Result<Self> {
+        let mut files = typst_kit::watcher::Watcher::new(None).map_err(|e| anyhow!("{e}"))?;
+        let (deps_tx, deps_rx) = mpsc::channel::<Vec<PathBuf>>();
+        let (changed_tx, changed_rx) = mpsc::channel();
+        thread::spawn(move || {
+            while let Ok(deps) = deps_rx.recv() {
+                // Skip lists that a newer compile has replaced.
+                let deps = deps_rx.try_iter().last().unwrap_or(deps);
+                if let Err(e) = files.update(deps).and_then(|()| files.wait()) {
+                    eprintln!("polyclops: stopped watching: {e}");
+                    return;
+                }
+                if changed_tx.send(()).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+        });
+        let watcher = Self {
+            deps: deps_tx,
+            changed: changed_rx,
+        };
+        watcher.watch(deps);
+        Ok(watcher)
     }
 
-    fn stamp(paths: &[PathBuf]) -> Vec<Option<SystemTime>> {
-        paths
-            .iter()
-            .map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
-            .collect()
+    /// Watches exactly these files from now on.
+    fn watch(&self, deps: Vec<PathBuf>) {
+        // Fails only if the thread has stopped, which it reported.
+        let _ = self.deps.send(deps);
     }
 
-    /// Records the current state of the files as the one to compare against.
-    fn refresh(&mut self) {
-        self.stamps = Self::stamp(&self.paths);
-    }
-
-    /// True if a file changed since the last refresh. Checks at most every
-    /// `WATCH_POLL`.
-    fn changed(&mut self) -> bool {
-        if self.last_check.elapsed() < WATCH_POLL {
-            return false;
-        }
-        self.last_check = Instant::now();
-        Self::stamp(&self.paths) != self.stamps
+    /// True if a file changed since the last call.
+    fn changed(&self) -> bool {
+        self.changed.try_iter().count() > 0
     }
 }
 
@@ -251,13 +257,10 @@ impl App {
         let started = Instant::now();
         match self.compiler.compile() {
             Ok(c) => {
-                if let Some(watcher) = &mut self.watcher {
-                    watcher.paths.clone_from(&c.deps);
-                    eprintln!(
-                        "polyclops: reloaded in {} ms",
-                        started.elapsed().as_millis()
-                    );
-                }
+                eprintln!(
+                    "polyclops: reloaded in {} ms",
+                    started.elapsed().as_millis()
+                );
                 let edited = if self.follow_edits {
                     c.page_of_edit(&self.compiled)
                 } else {
@@ -271,8 +274,9 @@ impl App {
             }
             Err(e) => self.status = Some(format!("{e:#}")),
         }
-        if let Some(watcher) = &mut self.watcher {
-            watcher.refresh();
+        // On an error this keeps watching the files of the last good compile.
+        if let Some(watcher) = &self.watcher {
+            watcher.watch(self.compiled.deps.clone());
         }
     }
 
@@ -376,12 +380,8 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_keys(&ctx);
-        if let Some(watcher) = &mut self.watcher {
-            let changed = watcher.changed();
-            ctx.request_repaint_after(WATCH_POLL);
-            if changed {
-                self.reload();
-            }
+        if self.watcher.as_ref().is_some_and(Watcher::changed) {
+            self.reload();
         }
         update_cursor(&ctx);
         self.draw(ui);
@@ -390,7 +390,6 @@ impl eframe::App for App {
 
 /// Opens the presentation window.
 pub fn run(compiler: Compiler, initial: Compiled, settings: Config) -> Result<()> {
-    let watcher = settings.watch.then(|| Watcher::new(initial.deps.clone()));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("polyclops")
@@ -401,7 +400,12 @@ pub fn run(compiler: Compiler, initial: Compiled, settings: Config) -> Result<()
     eframe::run_native(
         "polyclops",
         options,
-        Box::new(move |_cc| {
+        Box::new(move |cc| {
+            let watcher = if settings.watch {
+                Some(Watcher::start(cc.egui_ctx.clone(), initial.deps.clone())?)
+            } else {
+                None
+            };
             Ok(Box::new(App {
                 compiler,
                 compiled: initial,

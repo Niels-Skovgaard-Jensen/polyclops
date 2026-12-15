@@ -25,8 +25,10 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
    `Player`: a background thread decodes frames one at a time (loops forever)
    and sends them over a small bounded channel, so memory stays constant even
    for huge GIFs. The UI keeps one texture per GIF and swaps the picture.
-4. **Watch** (`--watch`): `Watcher` polls modification times of the deck and
-   every project file the compile read (`Compiled::deps`). On change it
+4. **Watch** (`--watch`): `Watcher` runs typst-kit's `notify`-based watcher on
+   a background thread over the deck and every project file the compile read
+   (`Compiled::deps`), and wakes the UI on a change. Metadata-only changes
+   (`touch`) are ignored, as in `typst watch`. On change it
    recompiles, keeps the last good version on error (red banner), and with
    `follow_edits` jumps to the page of the first changed source position
    (`Compiled::page_of_edit`, using `typst_ide::jump_from_cursor` and a search
