@@ -82,6 +82,11 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
 - Strict lints are on (`Cargo.toml`: clippy `pedantic` + `nursery`, `unwrap_used`,
   `expect_used`, `unsafe_code = "forbid"`). Keep `cargo clippy --all-targets`
   warning-free; don't weaken the lints. Run `cargo fmt`.
+- CI (`.github/workflows/ci.yml`) runs on pushes and PRs to `main`: `cargo fmt
+  --check`, `cargo clippy --all-targets --locked -- -D warnings` (Ubuntu) and
+  `cargo test --locked` (Ubuntu and macOS). These are the required checks for
+  `main`. Pushing a `v*` tag runs `release.yml`, which builds Linux x86_64 and
+  macOS arm64 binaries and publishes a GitHub release.
 - `cargo test` compiles the example decks (no display needed; Typst's embedded
   fonts are enough).
 - Use `--release` for anything performance-related (a debug build is ~270 MB and
