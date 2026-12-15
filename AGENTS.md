@@ -47,11 +47,14 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
    for the nearest rendered text). Page textures are stored with
    `hash128(page)` and kept across a reload when the page did not change.
 5. **Config** (`src/config.rs`): `fullscreen`, `watch`, `follow_edits`; unknown
-   keys are errors. CLI flags override the file (`main.rs`).
+   keys are errors. CLI flags override the file (`lib.rs`).
 
 ## Layout
 
-- `src/main.rs`: CLI (clap), `init`, `config`, `--pdf`, merging config + flags.
+- `src/lib.rs`: CLI (clap), `init`, `config`, `--pdf`, merging config + flags;
+  `run()` is the whole program.
+- `src/main.rs` (`polyclops`) and `src/bin/po.rs` (`po`, a short alias): both
+  only call `polyclops::run()`. `cargo install` installs both.
 - `src/compile.rs`: world, compiler, GIF markers, edit-to-page mapping, tests.
 - `src/viewer.rs`: window, key handling, GIF players, cursor hiding, watcher.
 - `src/config.rs`, `src/prelude.typ`.

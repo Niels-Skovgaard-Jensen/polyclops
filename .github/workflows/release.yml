@@ -36,7 +36,8 @@ jobs:
         run: |
           name="polyclops-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir "$name"
-          cp "target/${{ matrix.target }}/release/polyclops" README.md "$name/"
+          bin="target/${{ matrix.target }}/release"
+          cp "$bin/polyclops" "$bin/po" README.md "$name/"
           tar czf "$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4
         with:
