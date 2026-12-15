@@ -64,7 +64,7 @@ impl Compiled {
     /// outward from the edit for the closest such text.
     pub fn page_of_edit(&self, old: &Self) -> Option<usize> {
         let after = self.source.text();
-        let at = first_difference(old.source.text(), after)?;
+        let (at, _) = old.source.lines().replacement_range(after)?;
         let page_at = |cursor: usize| {
             jump_from_cursor(&self.document, &self.source, cursor)
                 .first()
@@ -73,7 +73,7 @@ impl Compiled {
         (0..=EDIT_SEARCH)
             .flat_map(|d| [at.checked_sub(d), at.checked_add(d)])
             .flatten()
-            .filter(|&cursor| cursor <= after.len() && after.is_char_boundary(cursor))
+            .filter(|&cursor| after.is_char_boundary(cursor))
             .find_map(page_at)
     }
 
@@ -82,22 +82,6 @@ impl Compiled {
         let size = self.document.pages().get(index)?.frame.size();
         Some((to_f32(size.x.to_pt()), to_f32(size.y.to_pt())))
     }
-}
-
-/// Byte offset of the first difference, or `None` if the texts are equal.
-fn first_difference(before: &str, after: &str) -> Option<usize> {
-    if before == after {
-        return None;
-    }
-    let mut at = before
-        .bytes()
-        .zip(after.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    while !after.is_char_boundary(at) {
-        at -= 1;
-    }
-    Some(at)
 }
 
 /// Fonts and the standard library are the same for every compile, so they are
