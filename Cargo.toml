@@ -2,6 +2,7 @@
 name = "polyclops"
 version = "0.1.2"
 edition = "2024"
+default-run = "polyclops"
 description = "Present Typst slides in which GIFs play"
 license = "Apache-2.0"
 repository = "https://github.com/Niels-Skovgaard-Jensen/polyclops"
@@ -25,6 +26,12 @@ typst-kit = { version = "0.15.1", features = ["embedded-fonts", "scan-fonts", "s
 typst-layout = "0.15.1"
 typst-pdf = "0.15.1"
 typst-render = "0.15.1"
+
+# Webviews for `html-embed`. Not on Linux, where wry needs WebKitGTK and only
+# supports child webviews on X11; there the embed shows its placeholder.
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+percent-encoding = "2.3"
+wry = "0.58"
 
 [lints.rust]
 unsafe_code = "forbid"

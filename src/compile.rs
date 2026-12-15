@@ -24,15 +24,15 @@ pub const PRELUDE: &str = include_str!("prelude.typ");
 /// The prelude's virtual file name, in the deck's folder.
 const PRELUDE_NAME: &str = "__polyclops.typ";
 /// Prepended to the user's file, on the same line so line numbers stay intact.
-const IMPORT: &str = "#import \"__polyclops.typ\": gif;";
+const IMPORT: &str = "#import \"__polyclops.typ\": gif, html-embed;";
 
-/// A GIF placed on a page. Coordinates are in typographic points.
+/// A GIF or HTML embed placed on a page. Coordinates are in typographic points.
 #[derive(Debug, Clone)]
-pub struct GifPlacement {
+pub struct Placement {
     /// Zero-based page index.
     pub page: usize,
     pub path: PathBuf,
-    /// The box the GIF is placed in.
+    /// The box it is placed in.
     pub x: f32,
     pub y: f32,
     pub w: f32,
@@ -47,7 +47,11 @@ pub struct GifPlacement {
 
 pub struct Compiled {
     pub document: PagedDocument,
-    pub gifs: Vec<GifPlacement>,
+    pub gifs: Vec<Placement>,
+    /// HTML pages to show in live webviews (`html-embed`).
+    pub html: Vec<Placement>,
+    /// The project root; the viewer serves HTML embeds' files from inside it.
+    pub root: PathBuf,
     /// Files the compile read from the project (the deck, images, imports).
     pub deps: Vec<PathBuf>,
     /// The deck's source as compiled (with the injected import on line 1).
@@ -272,21 +276,26 @@ impl Compiler {
         };
         // Typst's own rules: `/a.gif` is from the root, `a.gif` from the deck.
         let resolve = |path: &str| world.deck_dir.join(path).ok()?.realize(&world.root).ok();
-        let gifs = find_gifs(&document, resolve);
+        let gifs = find_media(&document, "gif", resolve);
+        let html = find_media(&document, "html", resolve);
         let deps = world.dependencies();
         Ok(Compiled {
             document,
             gifs,
+            html,
+            root: world.root.clone(),
             deps,
             source: world.main_source.clone(),
         })
     }
 }
 
-fn find_gifs(
+/// All markers of one `kind` (`"gif"` or `"html"`) in the document.
+fn find_media(
     document: &PagedDocument,
+    kind: &str,
     resolve: impl Fn(&str) -> Option<PathBuf>,
-) -> Vec<GifPlacement> {
+) -> Vec<Placement> {
     let Some(label) = Label::new(PicoStr::intern("polyclops-media")) else {
         return Vec::new();
     };
@@ -294,27 +303,28 @@ fn find_gifs(
     introspector
         .query(&Selector::Label(label))
         .iter()
-        .filter_map(|elem| placement(elem, introspector, &resolve))
+        .filter_map(|elem| placement(elem, kind, introspector, &resolve))
         .collect()
 }
 
-/// Reads one `#gif()` marker: the metadata the prelude emits plus its position.
+/// Reads one marker of `kind`: the metadata the prelude emits plus its position.
 fn placement(
     elem: &Content,
+    kind: &str,
     introspector: &PagedIntrospector,
     resolve: impl Fn(&str) -> Option<PathBuf>,
-) -> Option<GifPlacement> {
+) -> Option<Placement> {
     let meta = elem.to_packed::<MetadataElem>()?;
     let Value::Dict(dict) = &meta.value else {
         return None;
     };
-    let Ok(Value::Str(kind)) = dict.get("kind") else {
+    let Ok(Value::Str(marker_kind)) = dict.get("kind") else {
         return None;
     };
     let Ok(Value::Str(path)) = dict.get("path") else {
         return None;
     };
-    if kind.as_str() != "gif" {
+    if marker_kind.as_str() != kind {
         return None;
     }
     let num = |key: &str| -> Option<f32> {
@@ -322,7 +332,7 @@ fn placement(
         value.cast::<f64>().ok().map(to_f32)
     };
     let pos = introspector.position(elem.location()?)?;
-    Some(GifPlacement {
+    Some(Placement {
         page: pos.page.get() - 1,
         path: resolve(path.as_str())?,
         x: to_f32(pos.point.x.to_pt()),
@@ -404,6 +414,21 @@ mod tests {
         );
         assert_eq!(page_of("The end", "The very end"), Some(2));
         assert_eq!(old.page_of_edit(&old), None);
+    }
+
+    #[test]
+    fn finds_html_embeds_and_watches_their_files() {
+        let compiled = compiler("examples/html.typ").compile().expect("compiles");
+        let pages: Vec<_> = compiled.html.iter().map(|h| h.page).collect();
+        assert_eq!(pages, [0, 1]);
+        let first = &compiled.html[0];
+        assert!(first.path.ends_with("examples/anim.html"), "{first:?}");
+        // Full text width, 75% of the space left below the heading.
+        assert!(first.w > 600.0 && first.h > 200.0, "{first:?}");
+        let second = &compiled.html[1];
+        assert!((second.w / first.w - 0.6).abs() < 0.01, "{second:?}");
+        assert!(compiled.deps.iter().any(|p| p.ends_with("anim.html")));
+        assert!(compiled.gifs.is_empty());
     }
 
     #[test]

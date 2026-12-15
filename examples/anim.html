@@ -1,0 +1,66 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; font: 16px system-ui, sans-serif; }
+  body { display: flex; flex-direction: column; background: #10131a; color: #e8ecf4; }
+  canvas { flex: 1; display: block; cursor: crosshair; }
+  .bar { display: flex; gap: 1em; align-items: center; padding: 0.5em 1em; background: #1b2130; }
+  button { font: inherit; padding: 0.2em 0.8em; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="bar">
+  <span>Click to add a ball</span>
+  <label>Speed <input id="speed" type="range" min="0" max="3" step="0.1" value="1"></label>
+  <button id="clear">Clear</button>
+  <span id="count"></span>
+</div>
+<script>
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d');
+  const speed = document.getElementById('speed');
+  const count = document.getElementById('count');
+  let balls = [];
+
+  function resize() {
+    const r = canvas.getBoundingClientRect();
+    canvas.width = r.width * devicePixelRatio;
+    canvas.height = r.height * devicePixelRatio;
+    ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+  }
+  addEventListener('resize', resize);
+  resize();
+
+  function add(x, y) {
+    const a = Math.random() * Math.PI * 2;
+    balls.push({ x, y, vx: Math.cos(a) * 3, vy: Math.sin(a) * 3,
+                 r: 8 + Math.random() * 14, hue: Math.random() * 360 });
+    count.textContent = balls.length + ' balls';
+  }
+  canvas.addEventListener('pointerdown', (e) => add(e.offsetX, e.offsetY));
+  document.getElementById('clear').onclick = () => { balls = []; count.textContent = ''; };
+  for (let i = 0; i < 12; i++) add(100 + Math.random() * 300, 60 + Math.random() * 150);
+
+  function frame() {
+    const w = canvas.clientWidth, h = canvas.clientHeight, s = Number(speed.value);
+    ctx.fillStyle = 'rgba(16, 19, 26, 0.3)';
+    ctx.fillRect(0, 0, w, h);
+    for (const b of balls) {
+      b.vy += 0.15 * s;
+      b.x += b.vx * s; b.y += b.vy * s;
+      if (b.x < b.r || b.x > w - b.r) { b.vx *= -1; b.x = Math.min(Math.max(b.x, b.r), w - b.r); }
+      if (b.y > h - b.r) { b.vy *= -0.9; b.y = h - b.r; }
+      ctx.beginPath();
+      ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+      ctx.fillStyle = `hsl(${b.hue} 80% 60%)`;
+      ctx.fill();
+    }
+    requestAnimationFrame(frame);
+  }
+  frame();
+</script>
+</body>
+</html>

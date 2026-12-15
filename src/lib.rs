@@ -3,6 +3,7 @@
 mod compile;
 mod config;
 mod viewer;
+mod web;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -70,7 +71,7 @@ fn init(dir: &Path, force: bool) -> Result<()> {
     std::fs::write(&path, compile::PRELUDE)
         .with_context(|| format!("writing {}", path.display()))?;
     println!("wrote {}", path.display());
-    println!("add to your deck: #import \"polyclops.typ\": gif");
+    println!("add to your deck: #import \"polyclops.typ\": gif, html-embed");
     Ok(())
 }
 

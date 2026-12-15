@@ -21,7 +21,7 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
    line numbers stay right), and the prelude is served from that virtual path
    **in the deck's folder**: `image` inside `gif` resolves paths from the
    prelude's location, so this keeps `gif("a.gif")` relative to the deck.
-   After compiling, `find_gifs` queries the label, resolves each path with
+   After compiling, `find_media` queries the label, resolves each path with
    `VirtualPath::join` + `realize` (Typst's rules, `/a.gif` from the root) and
    reads each marker's page position from the introspector.
 3. **Viewer** (`src/viewer.rs`): egui/eframe window. Pages are rendered with
@@ -53,6 +53,19 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
    `hash128(page)` and kept across a reload when the page did not change.
 5. **Config** (`src/config.rs`): `fullscreen`, `watch`, `follow_edits`; unknown
    keys are errors. CLI flags override the file (`lib.rs`).
+6. **HTML embeds** (experimental, `src/web.rs`): `html-embed(path, width,
+   height, poster)` in the prelude emits a `kind: "html"` marker (found into
+   `Compiled::html`) and `read`s the file so `--watch` sees edits. The viewer
+   puts a `wry` child webview over each box on the current slide (built from
+   the `eframe::Frame` window handle, bounds in logical px = egui points x
+   zoom). Pages load from a custom `polyclops://` scheme that serves files
+   inside the project root only. An injected script sends keys the page did
+   not `preventDefault` over IPC; they are pushed into egui's input so slide
+   keys work while a webview has focus. Webviews are rebuilt when the slide
+   changes and dropped on every reload. Not on Linux (`wry` needs WebKitGTK
+   and only supports child webviews on X11): there `Embeds` is a stub and the
+   slide shows the placeholder. Only the HTML file itself is watched, not the
+   scripts or styles it loads.
 
 ## Layout
 
@@ -62,8 +75,10 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
   only call `polyclops::run()`. `cargo install` installs both.
 - `src/compile.rs`: world, compiler, GIF markers, edit-to-page mapping, tests.
 - `src/viewer.rs`: window, key handling, GIF players, cursor hiding, watcher.
+- `src/web.rs`: HTML embed webviews (non-Linux) and the Linux stub.
 - `src/config.rs`, `src/prelude.typ`.
-- `examples/`: `demo.typ`, `fit.typ`. `examples/polyclops.typ` is a
+- `examples/`: `demo.typ`, `fit.typ`, `html.typ` (with `anim.html`,
+  `pulse.html`). `examples/polyclops.typ` is a
   **symlink** to `src/prelude.typ`.
 
 ## Things that will bite you
@@ -111,9 +126,7 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
 
 ## Not done / ideas
 
-- Embedded HTML (animations, JS): planned as an `html-embed` helper plus a
-  `wry` webview positioned over the placeholder. Started and dropped; on Linux
-  `wry` needs webkit2gtk and only supports X11 for child views.
+- HTML embeds on Linux (needs WebKitGTK, GTK event pumping, X11 only).
 - Presenter view, speaker notes, slide overview.
 - A deck that fails to compile at start-up exits instead of showing the error in
   the window.

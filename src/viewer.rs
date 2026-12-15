@@ -18,8 +18,9 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use typst::utils::{Scalar, hash128};
 use typst_render::RenderOptions;
 
-use crate::compile::{Compiled, Compiler, GifPlacement};
+use crate::compile::{Compiled, Compiler, Placement};
 use crate::config::Config;
+use crate::web::{Embeds, Shown};
 
 /// How long the mouse must be still before the cursor is hidden in full screen.
 const CURSOR_HIDE_AFTER: Duration = Duration::from_secs(2);
@@ -201,7 +202,7 @@ fn draw_gif(
     painter: &egui::Painter,
     page_origin: egui::Pos2,
     scale: f32,
-    g: &GifPlacement,
+    g: &Placement,
     texture: TextureId,
 ) {
     let origin = page_origin + vec2(g.x, g.y) * scale;
@@ -324,6 +325,8 @@ struct App {
     status: Option<String>,
     watcher: Option<Watcher>,
     follow_edits: bool,
+    /// Live webviews for the `html-embed` boxes on the current slide.
+    embeds: Embeds,
 }
 
 impl App {
@@ -366,6 +369,7 @@ impl App {
                 self.pages
                     .retain(|&i, t| pages.get(i).is_some_and(|p| hash128(p) == t.hash));
                 self.players.clear();
+                self.embeds.clear();
                 self.page = edited.unwrap_or(self.page).min(self.last_page());
                 self.status = None;
             }
@@ -419,7 +423,7 @@ impl App {
         }
     }
 
-    fn draw(&mut self, ui: &egui::Ui) {
+    fn draw(&mut self, ui: &egui::Ui, frame: &eframe::Frame) {
         let ctx = ui.ctx().clone();
         let avail = ui.available_rect_before_wrap();
         ui.painter().rect_filled(avail, 0.0, Color32::BLACK);
@@ -443,6 +447,7 @@ impl App {
             compiled,
             players,
             page,
+            embeds,
             ..
         } = self;
         let mut next_repaint: Option<Duration> = None;
@@ -463,6 +468,18 @@ impl App {
             ctx.request_repaint_after(after);
         }
 
+        let shown: Vec<Shown> = (compiled.html.iter())
+            .filter(|h| h.page == *page)
+            .map(|h| Shown {
+                path: h.path.clone(),
+                rect: Rect::from_min_size(
+                    rect.min + vec2(h.x, h.y) * scale,
+                    vec2(h.w, h.h) * scale,
+                ),
+            })
+            .collect();
+        embeds.show(frame, &ctx, *page, &shown);
+
         if let Some(msg) = &self.status {
             ui.painter().text(
                 avail.left_top() + vec2(8.0, 8.0),
@@ -476,14 +493,26 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        // Keys an HTML embed had focus for but did not use count as slide keys.
+        for key in self.embeds.take_keys() {
+            ctx.input_mut(|i| {
+                i.events.push(egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            });
+        }
         self.handle_keys(&ctx);
         if self.watcher.as_ref().is_some_and(Watcher::changed) {
             self.reload();
         }
         update_cursor(&ctx);
-        self.draw(ui);
+        self.draw(ui, frame);
     }
 }
 
@@ -546,6 +575,7 @@ pub fn run(input: PathBuf, root: Option<PathBuf>, settings: Config) -> Result<()
                 failed.set(Some(e));
                 message
             })?;
+            let embeds = Embeds::new(deck.root.clone());
             let watcher = if settings.watch {
                 Some(Watcher::start(cc.egui_ctx.clone(), deck.deps.clone())?)
             } else {
@@ -570,6 +600,7 @@ pub fn run(input: PathBuf, root: Option<PathBuf>, settings: Config) -> Result<()
                 status: None,
                 watcher,
                 follow_edits: settings.follow_edits,
+                embeds,
             }))
         }),
     );

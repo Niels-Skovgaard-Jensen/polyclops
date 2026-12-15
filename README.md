@@ -45,6 +45,22 @@ A complete deck is in `examples/demo.typ`.
 
 Keys: arrows or Space to move, `F` full screen, `R` reload, `Esc` or `Q` quit.
 
+## HTML embeds (experimental)
+
+`html-embed` puts a live web page in a slide: CSS and JavaScript animations
+run, and you can click, drag and type in it.
+
+```typst
+#import "polyclops.typ": gif, html-embed
+
+#html-embed("anim.html", width: 80%, height: 60%)
+```
+
+The page can load its own scripts, styles and images from the project. Keys
+the page does not use still move the slides. PDF export shows a placeholder,
+or an image given as `poster: "still.png"`. Try `examples/html.typ`.
+macOS and Windows only for now; on Linux the slide shows the placeholder.
+
 ## More
 
     polyclops deck.typ --watch           # reload on save, jump to the edited slide
