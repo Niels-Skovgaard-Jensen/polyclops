@@ -1,0 +1,92 @@
+# polyclops: notes for agents
+
+A Rust CLI that presents a Typst file as a slideshow in which GIFs play. PDFs
+cannot hold playing GIFs, so polyclops compiles the deck with the `typst`
+crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
+
+    polyclops deck.typ [--watch] [--windowed] [--pdf out.pdf]
+    polyclops init [DIR]       # write polyclops.typ so editors resolve `gif`
+    polyclops config [--path]  # open (or locate) ~/.config/polyclops/config.toml
+
+## How it works
+
+1. **Prelude** (`src/prelude.typ`): defines `gif(path, width, height, fit)`. It
+   draws the GIF with Typst's `image` (so PDF export shows the first frame) and
+   emits a `metadata` dictionary labelled `<polyclops-media>`: `kind`, `path`,
+   the box (`w`, `h`) and the picture inside it (`dx`, `dy`, `iw`, `ih`), in pt.
+   The picture rect differs from the box for `fit: "contain"` / `"cover"`.
+2. **Compile** (`src/compile.rs`): `Compiler` owns one `PolyWorld` (a custom
+   Typst `World`). The user's text gets `#import "/__polyclops.typ": gif;`
+   glued onto line 1 (so line numbers stay right), and the prelude is served
+   from that virtual path. After compiling, `find_gifs` queries the label and
+   reads each marker's page position from the introspector.
+3. **Viewer** (`src/viewer.rs`): egui/eframe window. Pages are rendered with
+   `typst-render` at ~2560 px wide and cached as textures. Each GIF has a
+   `Player`: a background thread decodes frames one at a time (loops forever)
+   and sends them over a small bounded channel, so memory stays constant even
+   for huge GIFs. The UI keeps one texture per GIF and swaps the picture.
+4. **Watch** (`--watch`): `Watcher` polls modification times of the deck and
+   every project file the compile read (`Compiled::deps`). On change it
+   recompiles, keeps the last good version on error (red banner), and with
+   `follow_edits` jumps to the page of the first changed source position
+   (`Compiled::page_of_edit`, using `typst_ide::jump_from_cursor` and a search
+   for the nearest rendered text).
+5. **Config** (`src/config.rs`): `fullscreen`, `watch`, `follow_edits`; unknown
+   keys are errors. CLI flags override the file (`main.rs`).
+
+## Layout
+
+- `src/main.rs`: CLI (clap), `init`, `config`, `--pdf`, merging config + flags.
+- `src/compile.rs`: world, compiler, GIF markers, edit-to-page mapping, tests.
+- `src/viewer.rs`: window, key handling, GIF players, cursor hiding, watcher.
+- `src/config.rs`, `src/prelude.typ`.
+- `examples/`: `demo.typ`, `fit.typ`. `examples/polyclops.typ` is a
+  **symlink** to `src/prelude.typ`.
+
+## Things that will bite you
+
+- **typst 0.15 API differs from older docs.** Fonts, files and packages come
+  from `typst-kit` (`FontStore`, `FileStore`, `SystemFiles`); `FileId` is built
+  from `RootedPath`; `PagedDocument` lives in `typst_layout`. Read the crate
+  sources under `~/.cargo/registry/src/*/typst-*-0.15.1/` rather than guessing.
+- **Keep the prelude and `placement()` in `compile.rs` in sync.** The metadata is
+  a named dictionary; a missing or misnamed key silently drops the GIF.
+- **Incremental compiles** rely on keeping the `PolyWorld` alive, editing its
+  main `Source` in place, calling `FileStore::reset`, and `comemo::evict(10)`
+  after each compile. Evicting everything right after a one-shot compile used
+  *more* memory (rendering reuses the cache), so there is one code path.
+- **`clap` is pinned to 4.6.4** in `Cargo.lock` (the registry lacked a matching
+  `clap_derive` for 4.6.10). Don't run a blanket `cargo update`.
+- **Cursor and full screen** logic only runs in full screen; `Esc` leaves full
+  screen first, then quits. Full screen is the default.
+- `typst-kit`'s `system-downloader` pulls in OpenSSL on Linux.
+- The window itself has not been checked on Linux; only build, tests and clippy.
+
+## Working here
+
+- Strict lints are on (`Cargo.toml`: clippy `pedantic` + `nursery`, `unwrap_used`,
+  `expect_used`, `unsafe_code = "forbid"`). Keep `cargo clippy --all-targets`
+  warning-free; don't weaken the lints. Run `cargo fmt`.
+- `cargo test` compiles the example decks (no display needed; Typst's embedded
+  fonts are enough).
+- Use `--release` for anything performance-related (a debug build is ~270 MB and
+  slow at decoding big GIFs).
+- Version control is jujutsu (`jj`), colocated with git. Start each change with
+  `jj new -m "..."`, use a `jj workspace` for anything over ~50 lines, and
+  update the description when done. jj refuses to snapshot files over 1 MiB;
+  large test GIFs belong in `.gitignore`.
+- Linux check: build and test in a `rust:latest` container (needs
+  `build-essential pkg-config libssl-dev libfontconfig1-dev`, and
+  `rustup component add clippy`). Give the Podman VM at least 8 GiB, or the
+  compile of `typst-library` is killed for lack of memory. Set `CARGO_TARGET_DIR`
+  inside the container so the macOS `target/` is not touched. See `README.md`.
+
+## Not done / ideas
+
+- Embedded HTML (animations, JS): planned as an `html-embed` helper plus a
+  `wry` webview positioned over the placeholder. Started and dropped; on Linux
+  `wry` needs webkit2gtk and only supports X11 for child views.
+- Presenter view, speaker notes, slide overview.
+- A deck that fails to compile at start-up exits instead of showing the error in
+  the window.
+- Pages render on the UI thread on first visit (a short hitch is possible).
