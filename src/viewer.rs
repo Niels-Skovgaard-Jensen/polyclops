@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
-use eframe::egui::{self, Color32, ColorImage, Key, Rect, TextureHandle, TextureOptions, pos2, vec2};
+use eframe::egui::{
+    self, Color32, ColorImage, Key, Rect, TextureHandle, TextureOptions, pos2, vec2,
+};
 use image::AnimationDecoder;
 use image::codecs::gif::GifDecoder;
 use typst_render::RenderOptions;
@@ -100,7 +102,9 @@ impl App {
                 self.compiled = c;
                 self.pages.clear();
                 self.anims.clear();
-                self.page = self.page.min(self.compiled.document.pages().len().saturating_sub(1));
+                self.page = self
+                    .page
+                    .min(self.compiled.document.pages().len().saturating_sub(1));
                 self.status = None;
             }
             Err(e) => self.status = Some(format!("{e:#}")),
@@ -163,8 +167,12 @@ impl App {
         let avail = ui.available_rect_before_wrap();
         ui.painter().rect_filled(avail, 0.0, Color32::BLACK);
 
-        let Some(tex) = self.page_texture(&ctx).cloned() else { return };
-        let Some(typst_page) = self.compiled.document.pages().get(self.page) else { return };
+        let Some(tex) = self.page_texture(&ctx).cloned() else {
+            return;
+        };
+        let Some(typst_page) = self.compiled.document.pages().get(self.page) else {
+            return;
+        };
         let page_pt = vec2(
             compile::to_f32(typst_page.frame.width().to_pt()),
             compile::to_f32(typst_page.frame.height().to_pt()),
@@ -193,10 +201,7 @@ impl App {
                     .ok()
             });
             let Some(anim) = anim else { continue };
-            let r = Rect::from_min_size(
-                rect.min + vec2(g.x, g.y) * scale,
-                vec2(g.w, g.h) * scale,
-            );
+            let r = Rect::from_min_size(rect.min + vec2(g.x, g.y) * scale, vec2(g.w, g.h) * scale);
             ui.painter().image(
                 anim.frame_at(elapsed).texture.id(),
                 r,

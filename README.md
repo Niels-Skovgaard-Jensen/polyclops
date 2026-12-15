@@ -4,6 +4,14 @@ Present a Typst file as a slideshow in which GIFs play.
 
     cargo run --release -- examples/demo.typ
 
+## Editor support
+
+`gif` is added automatically when polyclops compiles a deck, so editors such as
+Tinymist report it as undefined. Run `polyclops init` in the deck's directory to
+write `polyclops.typ`, then add `#import "polyclops.typ": gif` to the deck.
+Both work with polyclops; plain `typst compile` also works (GIFs show as their
+first frame).
+
 ## Building on Linux
 
 Build tools and development libraries (Debian/Ubuntu package names):

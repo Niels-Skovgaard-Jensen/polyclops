@@ -6,7 +6,6 @@ use anyhow::{Context, Result, anyhow, bail};
 use typst::diag::{FileResult, SourceDiagnostic};
 use typst::foundations::{Bytes, Datetime, Label, Selector, Value};
 use typst::introspection::{Introspector, MetadataElem};
-use typst_layout::PagedDocument;
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::{LazyHash, PicoStr};
@@ -17,8 +16,9 @@ use typst_kit::downloader::SystemDownloader;
 use typst_kit::files::{FileStore, FsRoot, SystemFiles};
 use typst_kit::fonts::{self, FontStore};
 use typst_kit::packages::SystemPackages;
+use typst_layout::PagedDocument;
 
-const PRELUDE: &str = include_str!("prelude.typ");
+pub const PRELUDE: &str = include_str!("prelude.typ");
 const PRELUDE_PATH: &str = "/__polyclops.typ";
 /// Prepended to the user's file, on the same line so line numbers stay intact.
 const IMPORT: &str = "#import \"/__polyclops.typ\": gif;";
@@ -56,8 +56,8 @@ impl PolyWorld {
             .canonicalize()
             .with_context(|| format!("cannot open {}", input.display()))?;
         let root = input.parent().context("input has no parent directory")?;
-        let vpath = VirtualPath::virtualize(root, &input)
-            .map_err(|e| anyhow!("bad input path: {e:?}"))?;
+        let vpath =
+            VirtualPath::virtualize(root, &input).map_err(|e| anyhow!("bad input path: {e:?}"))?;
         let main = RootedPath::new(VirtualRoot::Project, vpath).intern();
         let prelude_path = VirtualPath::new(PRELUDE_PATH).map_err(|e| anyhow!("{e:?}"))?;
         let prelude = RootedPath::new(VirtualRoot::Project, prelude_path).intern();
@@ -154,15 +154,21 @@ fn find_gifs(document: &PagedDocument, base: &Path) -> Vec<GifPlacement> {
     };
     let mut out = Vec::new();
     for elem in introspector.query(&Selector::Label(label)) {
-        let Some(meta) = elem.to_packed::<MetadataElem>() else { continue };
-        let Value::Array(items) = &meta.value else { continue };
+        let Some(meta) = elem.to_packed::<MetadataElem>() else {
+            continue;
+        };
+        let Value::Array(items) = &meta.value else {
+            continue;
+        };
         let [Value::Str(kind), Value::Str(src), w, h] = items.as_slice() else {
             continue;
         };
         if kind.as_str() != "gif" {
             continue;
         }
-        let (Some(w), Some(h)) = (number(w), number(h)) else { continue };
+        let (Some(w), Some(h)) = (number(w), number(h)) else {
+            continue;
+        };
         let Some(pos) = elem.location().and_then(|l| introspector.position(l)) else {
             continue;
         };
@@ -199,6 +205,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn example_helper_matches_prelude() {
+        let example = std::fs::read_to_string("examples/polyclops.typ").expect("readable");
+        assert_eq!(example, PRELUDE, "run `polyclops init --force examples`");
+    }
+
+    #[test]
     fn finds_centered_gif_on_page_two() {
         let compiled = compile(Path::new("examples/demo.typ")).expect("compiles");
         assert_eq!(compiled.gifs.len(), 1);
@@ -207,7 +219,10 @@ mod tests {
         let page_w = to_f32(compiled.document.pages()[1].frame.width().to_pt());
         // 50% of the text width, 16:9 GIF is 320x180 so height = width * 9/16.
         assert!((g.h / g.w - 180.0 / 320.0).abs() < 0.01, "{g:?}");
-        assert!((g.x + g.w / 2.0 - page_w / 2.0).abs() < 1.0, "{g:?} page {page_w}");
+        assert!(
+            (g.x + g.w / 2.0 - page_w / 2.0).abs() < 1.0,
+            "{g:?} page {page_w}"
+        );
         assert!(g.y > 50.0 && g.y < 400.0, "{g:?}");
     }
 }

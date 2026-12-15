@@ -1,3 +1,4 @@
+#import "polyclops.typ": gif
 #set page(paper: "presentation-16-9", margin: 1.5cm)
 #set text(size: 28pt)
 
