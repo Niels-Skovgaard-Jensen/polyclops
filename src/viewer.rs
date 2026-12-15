@@ -2,6 +2,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
@@ -17,55 +19,95 @@ use crate::compile::{self, Compiled, GifPlacement};
 /// Target width in pixels of rendered pages.
 const PAGE_PIXELS: f32 = 2560.0;
 
-struct Frame {
-    texture: TextureHandle,
+/// A decoded frame and how long to show it.
+type FrameMsg = (ColorImage, Duration);
+
+/// Plays a GIF by decoding it on a background thread, one frame at a time.
+///
+/// Only a few frames are ever in memory, so long or large GIFs (for example
+/// screen recordings) work. The thread stops when the player is dropped.
+struct Player {
+    rx: Receiver<Result<FrameMsg, String>>,
+    texture: Option<TextureHandle>,
+    shown_at: Instant,
     delay: Duration,
+    failed: bool,
 }
 
-struct Animation {
-    frames: Vec<Frame>,
-    total: Duration,
-}
-
-impl Animation {
-    fn frame_at(&self, t: Duration) -> &Frame {
-        let total = self.total.as_millis().max(1);
-        let mut left = t.as_millis() % total;
-        for f in &self.frames {
-            let d = f.delay.as_millis();
-            if left < d {
-                return f;
-            }
-            left -= d;
+impl Player {
+    fn start(path: PathBuf) -> Self {
+        let (tx, rx) = mpsc::sync_channel(3);
+        thread::spawn(move || stream_gif(&path, &tx));
+        Self {
+            rx,
+            texture: None,
+            shown_at: Instant::now(),
+            delay: Duration::ZERO,
+            failed: false,
         }
-        &self.frames[0]
+    }
+
+    /// Shows the next frame if the current one has been up long enough.
+    fn update(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
+        let due = self.texture.is_none() || self.shown_at.elapsed() >= self.delay;
+        if due && !self.failed {
+            match self.rx.try_recv() {
+                Ok(Ok((image, delay))) => {
+                    if let Some(texture) = &mut self.texture {
+                        texture.set(image, TextureOptions::LINEAR);
+                    } else {
+                        self.texture = Some(ctx.load_texture("gif", image, TextureOptions::LINEAR));
+                    }
+                    self.shown_at = Instant::now();
+                    self.delay = delay;
+                }
+                Ok(Err(message)) => {
+                    eprintln!("polyclops: {message}");
+                    self.failed = true;
+                }
+                Err(_) => {}
+            }
+        }
+        self.texture.as_ref()
     }
 }
 
-fn load_animation(ctx: &egui::Context, path: &Path) -> Result<Animation> {
+/// Decodes `path` in a loop, sending frames until the receiver is dropped.
+fn stream_gif(path: &Path, tx: &SyncSender<Result<FrameMsg, String>>) {
+    loop {
+        match stream_once(path, tx) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                // A failed send only means the player is gone already.
+                let _ = tx.send(Err(format!("{}: {e:#}", path.display())));
+                return;
+            }
+        }
+    }
+}
+
+/// Sends every frame once. Returns `Ok(false)` if the receiver is gone.
+fn stream_once(path: &Path, tx: &SyncSender<Result<FrameMsg, String>>) -> Result<bool> {
     let file = std::io::BufReader::new(std::fs::File::open(path)?);
     let decoder = GifDecoder::new(file)?;
-    let mut frames = Vec::new();
-    let mut total = Duration::ZERO;
-    for (i, frame) in decoder.into_frames().enumerate() {
+    let mut count = 0_usize;
+    for frame in decoder.into_frames() {
         let frame = frame?;
         let (num, den) = frame.delay().numer_denom_ms();
         let delay = Duration::from_millis(u64::from(num / den.max(1)).max(20));
         let buf = frame.into_buffer();
         let size = [buf.width() as usize, buf.height() as usize];
         let image = ColorImage::from_rgba_unmultiplied(size, buf.as_raw());
-        let texture = ctx.load_texture(
-            format!("{}#{i}", path.display()),
-            image,
-            TextureOptions::LINEAR,
-        );
-        total += delay;
-        frames.push(Frame { texture, delay });
+        if tx.send(Ok((image, delay))).is_err() {
+            return Ok(false);
+        }
+        count += 1;
     }
-    if frames.is_empty() {
-        return Err(anyhow!("{} has no frames", path.display()));
+    if count == 0 {
+        return Err(anyhow!("no frames"));
     }
-    Ok(Animation { frames, total })
+    Ok(true)
 }
 
 struct App {
@@ -73,8 +115,7 @@ struct App {
     compiled: Compiled,
     page: usize,
     pages: HashMap<usize, TextureHandle>,
-    anims: HashMap<PathBuf, Option<Animation>>,
-    start: Instant,
+    players: HashMap<PathBuf, Player>,
     status: Option<String>,
 }
 
@@ -101,7 +142,7 @@ impl App {
             Ok(c) => {
                 self.compiled = c;
                 self.pages.clear();
-                self.anims.clear();
+                self.players.clear();
                 self.page = self
                     .page
                     .min(self.compiled.document.pages().len().saturating_sub(1));
@@ -186,7 +227,6 @@ impl App {
             Color32::WHITE,
         );
 
-        let elapsed = self.start.elapsed();
         let here: Vec<GifPlacement> = self
             .compiled
             .gifs
@@ -195,16 +235,20 @@ impl App {
             .cloned()
             .collect();
         for g in here {
-            let anim = self.anims.entry(g.path.clone()).or_insert_with(|| {
-                load_animation(&ctx, &g.path)
-                    .map_err(|e| eprintln!("polyclops: {e:#}"))
-                    .ok()
-            });
-            let Some(anim) = anim else { continue };
-            let r = Rect::from_min_size(rect.min + vec2(g.x, g.y) * scale, vec2(g.w, g.h) * scale);
-            ui.painter().image(
-                anim.frame_at(elapsed).texture.id(),
-                r,
+            let player = self
+                .players
+                .entry(g.path.clone())
+                .or_insert_with(|| Player::start(g.path.clone()));
+            let Some(texture) = player.update(&ctx) else {
+                continue;
+            };
+            let origin = rect.min + vec2(g.x, g.y) * scale;
+            let clip = Rect::from_min_size(origin, vec2(g.w, g.h) * scale);
+            let target =
+                Rect::from_min_size(origin + vec2(g.dx, g.dy) * scale, vec2(g.iw, g.ih) * scale);
+            ui.painter().with_clip_rect(clip).image(
+                texture.id(),
+                target,
                 Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
                 Color32::WHITE,
             );
@@ -249,8 +293,7 @@ pub fn run(input: PathBuf, compiled: Compiled, fullscreen: bool) -> Result<()> {
                 compiled,
                 page: 0,
                 pages: HashMap::new(),
-                anims: HashMap::new(),
-                start: Instant::now(),
+                players: HashMap::new(),
                 status: None,
             }))
         }),

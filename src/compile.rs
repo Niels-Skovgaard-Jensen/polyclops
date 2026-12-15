@@ -29,10 +29,17 @@ pub struct GifPlacement {
     /// Zero-based page index.
     pub page: usize,
     pub path: PathBuf,
+    /// The box the GIF is placed in.
     pub x: f32,
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// The picture inside the box: offset from its corner, and size. It can be
+    /// smaller than the box (`contain`) or larger (`cover`, clipped to it).
+    pub dx: f32,
+    pub dy: f32,
+    pub iw: f32,
+    pub ih: f32,
 }
 
 pub struct Compiled {
@@ -160,13 +167,23 @@ fn find_gifs(document: &PagedDocument, base: &Path) -> Vec<GifPlacement> {
         let Value::Array(items) = &meta.value else {
             continue;
         };
-        let [Value::Str(kind), Value::Str(src), w, h] = items.as_slice() else {
+        let [Value::Str(kind), Value::Str(src), nums @ ..] = items.as_slice() else {
+            continue;
+        };
+        let [w, h, dx, dy, iw, ih] = nums else {
             continue;
         };
         if kind.as_str() != "gif" {
             continue;
         }
-        let (Some(w), Some(h)) = (number(w), number(h)) else {
+        let (Some(w), Some(h), Some(dx), Some(dy), Some(iw), Some(ih)) = (
+            number(w),
+            number(h),
+            number(dx),
+            number(dy),
+            number(iw),
+            number(ih),
+        ) else {
             continue;
         };
         let Some(pos) = elem.location().and_then(|l| introspector.position(l)) else {
@@ -179,6 +196,10 @@ fn find_gifs(document: &PagedDocument, base: &Path) -> Vec<GifPlacement> {
             y: to_f32(pos.point.y.to_pt()),
             w,
             h,
+            dx,
+            dy,
+            iw,
+            ih,
         });
     }
     out
@@ -208,6 +229,19 @@ mod tests {
     fn example_helper_matches_prelude() {
         let example = std::fs::read_to_string("examples/polyclops.typ").expect("readable");
         assert_eq!(example, PRELUDE, "run `polyclops init --force examples`");
+    }
+
+    #[test]
+    fn contained_gif_keeps_its_aspect_ratio() {
+        let compiled = compile(Path::new("examples/fit.typ")).expect("compiles");
+        let g = &compiled.gifs[0];
+        // The box is wide and short, the 320x180 GIF is letterboxed inside it.
+        assert!(g.w / g.h > 2.0, "{g:?}");
+        assert!((g.iw / g.ih - 320.0 / 180.0).abs() < 0.01, "{g:?}");
+        assert!(
+            g.ih <= g.h + 0.01 && g.dx > 1.0 && g.dy.abs() < 0.01,
+            "{g:?}"
+        );
     }
 
     #[test]
