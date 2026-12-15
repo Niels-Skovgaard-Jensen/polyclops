@@ -7,10 +7,11 @@ Typst and plays each GIF on its slide.
 
 ## Install
 
-    cargo install --locked --git https://github.com/Niels-Skovgaard-Jensen/polyclops
+    cargo install --locked polyclops
 
-or, from a clone, `cargo install --locked --path .`. This installs `polyclops`
-and `po`, a short name for the same program.
+This installs `polyclops` and `po`, a short name for the same program. For the
+latest `main`, use
+`cargo install --locked --git https://github.com/Niels-Skovgaard-Jensen/polyclops`.
 
 ## Example
 
