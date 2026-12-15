@@ -72,8 +72,8 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
   *more* memory (rendering reuses the cache), so there is one code path.
 - **`clap` is pinned to 4.6.4** in `Cargo.lock` (the registry lacked a matching
   `clap_derive` for 4.6.10). Don't run a blanket `cargo update`.
-- **Cursor and full screen** logic only runs in full screen; `Esc` leaves full
-  screen first, then quits. Full screen is the default.
+- **Cursor hiding** only runs in full screen. `Esc` and `Q` quit, also in full
+  screen; `F`/`F11` toggle it. Full screen is the default.
 - `typst-kit`'s `system-downloader` pulls in OpenSSL on Linux.
 - The window itself has not been checked on Linux; only build, tests and clippy.
 

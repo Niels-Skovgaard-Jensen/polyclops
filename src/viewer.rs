@@ -371,10 +371,9 @@ impl App {
             if pressed(&[Key::End]) {
                 page = last;
             }
-            let escape = pressed(&[Key::Escape]);
             (
-                pressed(&[Key::F, Key::F11]) || (escape && fullscreen),
-                pressed(&[Key::Q]) || (escape && !fullscreen),
+                pressed(&[Key::F, Key::F11]),
+                pressed(&[Key::Q, Key::Escape]),
                 pressed(&[Key::R]),
             )
         });

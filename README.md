@@ -42,8 +42,7 @@ Present it:
 (the default), `"cover"` or `"stretch"`. Paths work like `image` paths.
 A complete deck is in `examples/demo.typ`.
 
-Keys: arrows or Space to move, `F` full screen, `R` reload, `Q` quit (`Esc`
-leaves full screen first).
+Keys: arrows or Space to move, `F` full screen, `R` reload, `Esc` or `Q` quit.
 
 ## More
 
