@@ -64,3 +64,7 @@ it, since it adds `gif` to the deck itself.
     sudo apt install build-essential pkg-config libssl-dev libfontconfig1-dev
 
 The window needs X11 or Wayland and a Vulkan or OpenGL driver.
+
+## License
+
+Apache-2.0, see `LICENSE`.

@@ -2,6 +2,13 @@
 name = "polyclops"
 version = "0.1.0"
 edition = "2024"
+description = "Present Typst slides in which GIFs play"
+license = "Apache-2.0"
+repository = "https://github.com/Niels-Skovgaard-Jensen/polyclops"
+readme = "README.md"
+keywords = ["typst", "slides", "presentation", "gif", "slideshow"]
+categories = ["command-line-utilities", "multimedia"]
+exclude = ["AGENTS.md", ".github/"]
 
 [dependencies]
 anyhow = "1.0.105"
