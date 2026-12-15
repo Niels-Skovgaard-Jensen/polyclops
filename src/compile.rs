@@ -11,6 +11,7 @@ use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::{LazyHash, PicoStr};
 use typst::{Library, LibraryExt, World};
+use typst_ide::jump_from_cursor;
 use typst_kit::datetime::Time;
 use typst_kit::diagnostics::{DiagnosticFormat, DiagnosticWorld, termcolor};
 use typst_kit::downloader::SystemDownloader;
@@ -46,14 +47,57 @@ pub struct GifPlacement {
 pub struct Compiled {
     pub document: PagedDocument,
     pub gifs: Vec<GifPlacement>,
+    /// Files the compile read from the project (the deck, images, imports).
+    pub deps: Vec<PathBuf>,
+    /// The deck's source as compiled (with the injected import on line 1).
+    source: Source,
 }
 
+/// How far from an edit to look for rendered text, in bytes.
+const EDIT_SEARCH: usize = 400;
+
 impl Compiled {
+    /// The page showing the first place where this deck's source differs from
+    /// `old`, or `None` if the deck itself is unchanged.
+    ///
+    /// Typst can only map text that is drawn back to a page, so this looks
+    /// outward from the edit for the closest such text.
+    pub fn page_of_edit(&self, old: &Self) -> Option<usize> {
+        let after = self.source.text();
+        let at = first_difference(old.source.text(), after)?;
+        let page_at = |cursor: usize| {
+            jump_from_cursor(&self.document, &self.source, cursor)
+                .first()
+                .map(|position| position.page.get() - 1)
+        };
+        (0..=EDIT_SEARCH)
+            .flat_map(|d| [at.checked_sub(d), at.checked_add(d)])
+            .flatten()
+            .filter(|&cursor| cursor <= after.len() && after.is_char_boundary(cursor))
+            .find_map(page_at)
+    }
+
     /// Width and height of a page in points.
     pub fn page_size(&self, index: usize) -> Option<(f32, f32)> {
         let size = self.document.pages().get(index)?.frame.size();
         Some((to_f32(size.x.to_pt()), to_f32(size.y.to_pt())))
     }
+}
+
+/// Byte offset of the first difference, or `None` if the texts are equal.
+fn first_difference(before: &str, after: &str) -> Option<usize> {
+    if before == after {
+        return None;
+    }
+    let mut at = before
+        .bytes()
+        .zip(after.bytes())
+        .take_while(|(a, b)| a == b)
+        .count();
+    while !after.is_char_boundary(at) {
+        at -= 1;
+    }
+    Some(at)
 }
 
 /// Fonts and the standard library are the same for every compile, so they are
@@ -74,14 +118,35 @@ struct PolyWorld {
     library: &'static LazyHash<Library>,
     fonts: &'static FontStore,
     root: PathBuf,
+    input: PathBuf,
     files: FileStore<SystemFiles>,
     main: FileId,
-    main_text: String,
+    /// The deck, edited in place on each compile so Typst can reparse and
+    /// recompile incrementally.
+    main_source: Source,
     prelude: FileId,
     time: Time,
 }
 
 impl PolyWorld {
+    /// Prepares for the next compile of a (possibly edited) deck.
+    fn set_text(&mut self, text: &str) {
+        self.main_source.replace(&format!("{IMPORT}{text}"));
+        self.files.reset();
+        self.time = Time::system();
+    }
+
+    /// The project files read during the last compile, including the deck.
+    fn dependencies(&mut self) -> Vec<PathBuf> {
+        let (loader, ids) = self.files.dependencies();
+        let mut paths = vec![self.input.clone()];
+        paths.extend(
+            ids.filter(|id| matches!(id.root(), VirtualRoot::Project))
+                .filter_map(|id| loader.resolve(id).ok()),
+        );
+        paths
+    }
+
     fn new(input: &Path) -> Result<Self> {
         let input = input
             .canonicalize()
@@ -95,15 +160,16 @@ impl PolyWorld {
 
         let packages = SystemPackages::new(SystemDownloader::new("polyclops"));
         let files = FileStore::new(SystemFiles::new(FsRoot::new(root.into()), packages));
-        let text = std::fs::read_to_string(&input)?;
+        let root = root.to_path_buf();
 
         Ok(Self {
             library: LIBRARY.get_or_init(|| LazyHash::new(Library::builder().build())),
             fonts: shared_fonts(),
-            root: root.to_path_buf(),
+            root,
+            input,
             files,
             main,
-            main_text: format!("{IMPORT}{text}"),
+            main_source: Source::new(main, String::new()),
             prelude,
             time: Time::system(),
         })
@@ -122,7 +188,7 @@ impl World for PolyWorld {
     }
     fn source(&self, id: FileId) -> FileResult<Source> {
         if id == self.main {
-            Ok(Source::new(id, self.main_text.clone()))
+            Ok(self.main_source.clone())
         } else if id == self.prelude {
             Ok(Source::new(id, PRELUDE.to_string()))
         } else {
@@ -156,20 +222,58 @@ fn print_diagnostics(world: &PolyWorld, diags: &[SourceDiagnostic]) {
     let _ = typst_kit::diagnostics::emit(&mut out, world, diags, DiagnosticFormat::Human);
 }
 
-/// Compiles `input` and finds all GIF placeholders.
-pub fn compile(input: &Path) -> Result<Compiled> {
-    let world = PolyWorld::new(input)?;
-    let warned = typst::compile::<PagedDocument>(&world);
-    print_diagnostics(&world, &warned.warnings);
-    let document = match warned.output {
-        Ok(doc) => doc,
-        Err(errors) => {
-            print_diagnostics(&world, &errors);
-            bail!("typst compilation failed");
-        }
-    };
-    let gifs = find_gifs(&document, &world.root);
-    Ok(Compiled { document, gifs })
+/// Compiles one deck again and again. It keeps its state between compiles, so
+/// Typst only redoes the work that an edit affects.
+pub struct Compiler {
+    world: PolyWorld,
+}
+
+impl Compiler {
+    pub fn new(input: &Path) -> Result<Self> {
+        Ok(Self {
+            world: PolyWorld::new(input)?,
+        })
+    }
+
+    /// Reads the deck from disk, compiles it and finds all GIF placeholders.
+    pub fn compile(&mut self) -> Result<Compiled> {
+        let input = &self.world.input;
+        let text = std::fs::read_to_string(input)
+            .with_context(|| format!("cannot read {}", input.display()))?;
+        self.compile_text(&text)
+    }
+
+    fn compile_text(&mut self, text: &str) -> Result<Compiled> {
+        self.world.set_text(text);
+        let result = self.compile_current();
+        // Keep the results of recent compiles, drop older ones. Dropping them
+        // all right away does not save memory: rendering reuses them.
+        comemo::evict(10);
+        result
+    }
+
+    fn compile_current(&mut self) -> Result<Compiled> {
+        let world = &mut self.world;
+        let warned = typst::compile::<PagedDocument>(&*world);
+        print_diagnostics(world, &warned.warnings);
+        let document = match warned.output {
+            Ok(doc) => doc,
+            Err(errors) => {
+                print_diagnostics(world, &errors);
+                let messages: Vec<&str> =
+                    errors.iter().take(3).map(|e| e.message.as_str()).collect();
+                bail!("typst compilation failed: {}", messages.join("; "));
+            }
+        };
+        let gifs = find_gifs(&document, &world.root);
+        let deps = world.dependencies();
+        Ok(Compiled {
+            document,
+            gifs,
+            deps,
+            source: world.main_source.clone(),
+        })
+    }
 }
 
 fn find_gifs(document: &PagedDocument, base: &Path) -> Vec<GifPlacement> {
@@ -233,9 +337,48 @@ const fn to_f32(v: f64) -> f32 {
 mod tests {
     use super::*;
 
+    fn compiler(path: &str) -> Compiler {
+        Compiler::new(Path::new(path)).expect("opens")
+    }
+
+    #[test]
+    fn finds_the_page_of_an_edit() {
+        let path = Path::new("examples/demo.typ");
+        let text = std::fs::read_to_string(path).expect("readable");
+        let mut compiler = Compiler::new(path).expect("opens");
+        let old = compiler.compile_text(&text).expect("compiles");
+        let mut page_of = |from: &str, to: &str| {
+            let new = compiler
+                .compile_text(&text.replace(from, to))
+                .expect("compiles");
+            new.page_of_edit(&old)
+        };
+        assert_eq!(
+            page_of("Hello, polyclops", "Hello again, polyclops"),
+            Some(0)
+        );
+        assert_eq!(
+            page_of("Text below the GIF.", "Some text below the GIF."),
+            Some(1)
+        );
+        assert_eq!(page_of("The end", "The very end"), Some(2));
+        assert_eq!(old.page_of_edit(&old), None);
+    }
+
+    #[test]
+    fn reports_project_files_as_dependencies() {
+        let compiled = compiler("examples/demo.typ").compile().expect("compiles");
+        let has = |name: &str| compiled.deps.iter().any(|p| p.ends_with(name));
+        assert!(
+            has("demo.typ") && has("ball.gif") && has("polyclops.typ"),
+            "{:?}",
+            compiled.deps
+        );
+    }
+
     #[test]
     fn contained_gif_keeps_its_aspect_ratio() {
-        let compiled = compile(Path::new("examples/fit.typ")).expect("compiles");
+        let compiled = compiler("examples/fit.typ").compile().expect("compiles");
         let g = &compiled.gifs[0];
         // The box is wide and short, the 320x180 GIF is letterboxed inside it.
         assert!(g.w / g.h > 2.0, "{g:?}");
@@ -248,7 +391,7 @@ mod tests {
 
     #[test]
     fn finds_centered_gif_on_page_two() {
-        let compiled = compile(Path::new("examples/demo.typ")).expect("compiles");
+        let compiled = compiler("examples/demo.typ").compile().expect("compiles");
         assert_eq!(compiled.gifs.len(), 1);
         let g = &compiled.gifs[0];
         assert_eq!(g.page, 1);

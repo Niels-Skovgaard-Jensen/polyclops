@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Result, anyhow};
 use eframe::egui::{
@@ -15,7 +15,8 @@ use image::codecs::gif::GifDecoder;
 use typst::utils::Scalar;
 use typst_render::RenderOptions;
 
-use crate::compile::{Compiled, GifPlacement};
+use crate::compile::{Compiled, Compiler, GifPlacement};
+use crate::config::Config;
 
 /// How long the mouse must be still before the cursor is hidden in full screen.
 const CURSOR_HIDE_AFTER: Duration = Duration::from_secs(2);
@@ -25,6 +26,9 @@ const PAGE_PIXELS: f32 = 2560.0;
 
 /// How often to check for a new GIF frame that is not ready yet.
 const FRAME_POLL: Duration = Duration::from_millis(4);
+
+/// How often `--watch` looks for changed files.
+const WATCH_POLL: Duration = Duration::from_millis(250);
 
 /// The whole texture.
 const FULL_UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -177,13 +181,55 @@ fn draw_gif(
         .image(texture, target, FULL_UV, Color32::WHITE);
 }
 
+/// Detects changes to the files a deck uses by comparing modification times.
+struct Watcher {
+    paths: Vec<PathBuf>,
+    stamps: Vec<Option<SystemTime>>,
+    last_check: Instant,
+}
+
+impl Watcher {
+    fn new(paths: Vec<PathBuf>) -> Self {
+        let stamps = Self::stamp(&paths);
+        Self {
+            paths,
+            stamps,
+            last_check: Instant::now(),
+        }
+    }
+
+    fn stamp(paths: &[PathBuf]) -> Vec<Option<SystemTime>> {
+        paths
+            .iter()
+            .map(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok())
+            .collect()
+    }
+
+    /// Records the current state of the files as the one to compare against.
+    fn refresh(&mut self) {
+        self.stamps = Self::stamp(&self.paths);
+    }
+
+    /// True if a file changed since the last refresh. Checks at most every
+    /// `WATCH_POLL`.
+    fn changed(&mut self) -> bool {
+        if self.last_check.elapsed() < WATCH_POLL {
+            return false;
+        }
+        self.last_check = Instant::now();
+        Self::stamp(&self.paths) != self.stamps
+    }
+}
+
 struct App {
-    input: PathBuf,
+    compiler: Compiler,
     compiled: Compiled,
     page: usize,
     pages: HashMap<usize, TextureHandle>,
     players: HashMap<PathBuf, Player>,
     status: Option<String>,
+    watcher: Option<Watcher>,
+    follow_edits: bool,
 }
 
 impl App {
@@ -202,15 +248,31 @@ impl App {
     }
 
     fn reload(&mut self) {
-        match crate::compile::compile(&self.input) {
+        let started = Instant::now();
+        match self.compiler.compile() {
             Ok(c) => {
+                if let Some(watcher) = &mut self.watcher {
+                    watcher.paths.clone_from(&c.deps);
+                    eprintln!(
+                        "polyclops: reloaded in {} ms",
+                        started.elapsed().as_millis()
+                    );
+                }
+                let edited = if self.follow_edits {
+                    c.page_of_edit(&self.compiled)
+                } else {
+                    None
+                };
                 self.compiled = c;
                 self.pages.clear();
                 self.players.clear();
-                self.page = self.page.min(self.last_page());
+                self.page = edited.unwrap_or(self.page).min(self.last_page());
                 self.status = None;
             }
             Err(e) => self.status = Some(format!("{e:#}")),
+        }
+        if let Some(watcher) = &mut self.watcher {
+            watcher.refresh();
         }
     }
 
@@ -314,18 +376,26 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_keys(&ctx);
+        if let Some(watcher) = &mut self.watcher {
+            let changed = watcher.changed();
+            ctx.request_repaint_after(WATCH_POLL);
+            if changed {
+                self.reload();
+            }
+        }
         update_cursor(&ctx);
         self.draw(ui);
     }
 }
 
 /// Opens the presentation window.
-pub fn run(input: PathBuf, compiled: Compiled, fullscreen: bool) -> Result<()> {
+pub fn run(compiler: Compiler, initial: Compiled, settings: Config) -> Result<()> {
+    let watcher = settings.watch.then(|| Watcher::new(initial.deps.clone()));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("polyclops")
             .with_inner_size([1280.0, 720.0])
-            .with_fullscreen(fullscreen),
+            .with_fullscreen(settings.fullscreen),
         ..Default::default()
     };
     eframe::run_native(
@@ -333,12 +403,14 @@ pub fn run(input: PathBuf, compiled: Compiled, fullscreen: bool) -> Result<()> {
         options,
         Box::new(move |_cc| {
             Ok(Box::new(App {
-                input,
-                compiled,
+                compiler,
+                compiled: initial,
                 page: 0,
                 pages: HashMap::new(),
                 players: HashMap::new(),
                 status: None,
+                watcher,
+                follow_edits: settings.follow_edits,
             }))
         }),
     )

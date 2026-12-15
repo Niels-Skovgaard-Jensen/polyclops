@@ -1,31 +1,51 @@
 //! polyclops: present Typst slideshows with playing GIFs.
 
 mod compile;
+mod config;
 mod viewer;
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
+
+use crate::compile::Compiler;
+use crate::config::Config;
 
 /// Present a Typst file as a slideshow. GIFs added with `#gif("a.gif")` play.
 #[derive(Debug, Parser)]
 #[command(version, about, args_conflicts_with_subcommands = true)]
 struct Cli {
     #[command(subcommand)]
-    command: Option<Command>,
+    command: Option<Cmd>,
     /// The Typst file to present.
     input: Option<PathBuf>,
     /// Also write a PDF (GIFs appear as their first frame) and exit.
     #[arg(long, value_name = "FILE")]
     pdf: Option<PathBuf>,
-    /// Start in a window instead of full screen (press F to toggle).
-    #[arg(short, long)]
+    /// Reload when the deck or any file it uses changes [config: watch].
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    watch: Option<bool>,
+    /// After a reload, jump to the slide that was edited [config: `follow_edits`].
+    #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    follow_edits: Option<bool>,
+    /// Start in full screen [config: fullscreen].
+    #[arg(short, long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
+    fullscreen: Option<bool>,
+    /// Start in a window (same as --fullscreen=false). Press F to toggle.
+    #[arg(short, long, conflicts_with = "fullscreen")]
     windowed: bool,
 }
 
 #[derive(Debug, Subcommand)]
-enum Command {
+enum Cmd {
+    /// Open the config file in your editor (creating it if needed).
+    Config {
+        /// Only print the file's location.
+        #[arg(long)]
+        path: bool,
+    },
     /// Write `polyclops.typ` into a directory, so editors such as Tinymist can
     /// resolve `gif`. Import it with `#import "polyclops.typ": gif`.
     Init {
@@ -51,20 +71,75 @@ fn init(dir: &Path, force: bool) -> Result<()> {
     Ok(())
 }
 
+/// The command that opens a file: `editor` if given, else the system default.
+fn editor_command(editor: Option<&str>) -> Command {
+    if let Some(editor) = editor {
+        // The variable may hold arguments too, such as "code --wait".
+        let mut words = editor.split_whitespace();
+        let mut command = Command::new(words.next().unwrap_or_default());
+        command.args(words);
+        return command;
+    }
+    if cfg!(target_os = "macos") {
+        let mut command = Command::new("open");
+        command.arg("-t");
+        command
+    } else if cfg!(target_os = "windows") {
+        let mut command = Command::new("cmd");
+        command.args(["/C", "start", ""]);
+        command
+    } else {
+        Command::new("xdg-open")
+    }
+}
+
+/// Opens `path` in `$VISUAL` or `$EDITOR`, or else the system's default editor.
+fn open_in_editor(path: &Path) -> Result<()> {
+    let editor = ["VISUAL", "EDITOR"]
+        .iter()
+        .filter_map(|name| std::env::var(name).ok())
+        .find(|value| !value.trim().is_empty());
+    let mut command = editor_command(editor.as_deref());
+    let status = command
+        .arg(path)
+        .status()
+        .with_context(|| format!("could not start the editor ({command:?})"))?;
+    if !status.success() {
+        bail!("the editor exited with {status}");
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    if let Some(Command::Init { dir, force }) = cli.command {
-        return init(&dir, force);
+    match cli.command {
+        Some(Cmd::Init { dir, force }) => return init(&dir, force),
+        Some(Cmd::Config { path: true }) => {
+            let path = config::path().context("cannot find a config directory")?;
+            println!("{}", path.display());
+            return Ok(());
+        }
+        Some(Cmd::Config { path: false }) => {
+            return open_in_editor(&config::create_if_missing()?);
+        }
+        None => {}
     }
     let Some(input) = cli.input else {
         bail!("no input file; usage: polyclops <FILE> or polyclops init");
     };
-    let compiled = compile::compile(&input)?;
+    let config = Config::load()?;
+    let settings = Config {
+        fullscreen: !cli.windowed && cli.fullscreen.unwrap_or(config.fullscreen),
+        watch: cli.watch.unwrap_or(config.watch),
+        follow_edits: cli.follow_edits.unwrap_or(config.follow_edits),
+    };
+    let mut compiler = Compiler::new(&input)?;
+    let initial = compiler.compile()?;
     if let Some(out) = cli.pdf {
-        let bytes = typst_pdf::pdf(&compiled.document, &typst_pdf::PdfOptions::default())
+        let bytes = typst_pdf::pdf(&initial.document, &typst_pdf::PdfOptions::default())
             .map_err(|e| anyhow!("PDF export failed: {e:?}"))?;
         std::fs::write(&out, bytes).with_context(|| format!("writing {}", out.display()))?;
         return Ok(());
     }
-    viewer::run(input, compiled, !cli.windowed)
+    viewer::run(compiler, initial, settings)
 }

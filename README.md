@@ -4,6 +4,33 @@ Present a Typst file as a slideshow in which GIFs play.
 
     cargo run --release -- examples/demo.typ
 
+## Usage
+
+    polyclops deck.typ            # present (full screen by default)
+    polyclops deck.typ --watch    # reload when the deck or its files change
+    polyclops deck.typ --pdf out.pdf
+
+Keys: arrows, Space, PageUp/PageDown, Home/End to move; `F` full screen;
+`R` reload; `Esc` leaves full screen, then quits; `Q` quits.
+
+With `--watch`, polyclops recompiles when the deck or any file it uses (images,
+GIFs, imports) changes, keeping Typst's cache so small edits are quick. It then
+jumps to the slide you edited. A compile error shows as a red banner and the
+last good version stays up.
+
+## Settings
+
+`polyclops config` opens `~/.config/polyclops/config.toml` in `$VISUAL` /
+`$EDITOR` (or the system's default editor), creating it first if needed.
+`polyclops config --path` prints where it is.
+
+    fullscreen   = true    # start in full screen
+    watch        = false   # reload when files change
+    follow_edits = true    # after a reload, jump to the edited slide
+
+Flags override the file: `--watch`, `--watch=false`, `--follow-edits=false`,
+`--fullscreen`, `--windowed` (`-w`).
+
 ## Editor support
 
 `gif` is added automatically when polyclops compiles a deck, so editors such as
