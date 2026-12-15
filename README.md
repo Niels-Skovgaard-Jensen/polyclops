@@ -1,9 +1,6 @@
-# polyclops
+# PolyClops
 
-Present a Typst file as a slideshow in which GIFs play.
-
-A PDF can only show a GIF's first frame. polyclops compiles your deck with
-Typst and plays each GIF on its slide.
+A minimal typst slideshow viewer with animated GIF support
 
 ## Install
 
