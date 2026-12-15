@@ -16,6 +16,9 @@ use typst_render::RenderOptions;
 
 use crate::compile::{self, Compiled, GifPlacement};
 
+/// How long the mouse must be still before the cursor is hidden in full screen.
+const CURSOR_HIDE_AFTER: Duration = Duration::from_secs(2);
+
 /// Target width in pixels of rendered pages.
 const PAGE_PIXELS: f32 = 2560.0;
 
@@ -117,6 +120,7 @@ struct App {
     pages: HashMap<usize, TextureHandle>,
     players: HashMap<PathBuf, Player>,
     status: Option<String>,
+    last_mouse_move: Instant,
 }
 
 impl App {
@@ -149,6 +153,22 @@ impl App {
                 self.status = None;
             }
             Err(e) => self.status = Some(format!("{e:#}")),
+        }
+    }
+
+    /// Hides the mouse cursor in full screen once it has been still for a while.
+    fn update_cursor(&mut self, ctx: &egui::Context) {
+        let (moved, fullscreen) = ctx.input(|i| {
+            (
+                i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_down(),
+                i.viewport().fullscreen.unwrap_or(false),
+            )
+        });
+        if moved {
+            self.last_mouse_move = Instant::now();
+        }
+        if fullscreen && self.last_mouse_move.elapsed() >= CURSOR_HIDE_AFTER {
+            ctx.set_cursor_icon(egui::CursorIcon::None);
         }
     }
 
@@ -270,7 +290,9 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.handle_keys(&ui.ctx().clone());
+        let ctx = ui.ctx().clone();
+        self.handle_keys(&ctx);
+        self.update_cursor(&ctx);
         self.draw(ui);
     }
 }
@@ -295,6 +317,7 @@ pub fn run(input: PathBuf, compiled: Compiled, fullscreen: bool) -> Result<()> {
                 pages: HashMap::new(),
                 players: HashMap::new(),
                 status: None,
+                last_mouse_move: Instant::now(),
             }))
         }),
     )
