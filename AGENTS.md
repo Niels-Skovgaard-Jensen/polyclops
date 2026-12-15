@@ -33,14 +33,19 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
    `Player`: a background thread decodes frames one at a time (loops forever)
    and sends them over a small bounded channel, so memory stays constant even
    for huge GIFs. The UI keeps one texture per GIF and swaps the picture.
-4. **Watch** (`--watch`): `Watcher` runs typst-kit's `notify`-based watcher on
-   a background thread over the deck and every project file the compile read
-   (`Compiled::deps`), and wakes the UI on a change. Metadata-only changes
-   (`touch`) are ignored, as in `typst watch`. On change it
+4. **Watch** (`--watch`): `Watcher` uses `notify` directly. It watches the
+   *folders* of the deck and every project file the compile read
+   (`Compiled::deps`), so saves that replace a file (temp file + rename) are
+   seen, and a thread filters events to those files. After a change it waits
+   until the files are quiet for `SAVE_SETTLE` (15 ms, at most 200 ms) and
+   wakes the UI. Metadata-only changes (`touch`) are ignored, as in
+   `typst watch`. (typst-kit's watcher was used before, but its fixed 100 ms
+   quiet period was most of the save-to-screen delay.) On change it
    recompiles, keeps the last good version on error (red banner), and with
    `follow_edits` jumps to the page of the first changed source position
    (`Compiled::page_of_edit`, using `typst_ide::jump_from_cursor` and a search
-   for the nearest rendered text).
+   for the nearest rendered text). Page textures are stored with
+   `hash128(page)` and kept across a reload when the page did not change.
 5. **Config** (`src/config.rs`): `fullscreen`, `watch`, `follow_edits`; unknown
    keys are errors. CLI flags override the file (`main.rs`).
 

@@ -1,9 +1,9 @@
 //! The slideshow window.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,7 +13,9 @@ use eframe::egui::{
 };
 use image::AnimationDecoder;
 use image::codecs::gif::GifDecoder;
-use typst::utils::Scalar;
+use notify::event::ModifyKind;
+use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
+use typst::utils::{Scalar, hash128};
 use typst_render::RenderOptions;
 
 use crate::compile::{Compiled, Compiler, GifPlacement};
@@ -27,6 +29,13 @@ const PAGE_PIXELS: f32 = 2560.0;
 
 /// How often to check for a new GIF frame that is not ready yet.
 const FRAME_POLL: Duration = Duration::from_millis(4);
+
+/// With `--watch`, how long the files must be quiet after a change before the
+/// deck reloads. A save can be a short burst of events (write, rename).
+const SAVE_SETTLE: Duration = Duration::from_millis(15);
+
+/// The longest a steady stream of changes can hold back a reload.
+const SAVE_SETTLE_MAX: Duration = Duration::from_millis(200);
 
 /// The whole texture.
 const FULL_UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -147,6 +156,9 @@ fn update_cursor(ctx: &egui::Context) {
     }
 }
 
+/// A drawn page and the hash of the page it shows.
+type RenderedPage = (u128, ColorImage);
+
 /// Draws a page about `PAGE_PIXELS` wide. Needs no UI, so it can run on any
 /// thread.
 fn render_page(page: &typst_layout::Page) -> ColorImage {
@@ -182,44 +194,84 @@ fn draw_gif(
 /// Watches the files a deck uses on a background thread (with typst-kit's
 /// watcher, as `typst watch` does) and wakes the UI when one changes.
 ///
-/// After each change the thread waits for the file list of the next compile.
+/// It watches the files' folders rather than the files, so a save that
+/// replaces a file (write a temporary file, rename it over) is seen too.
 /// Events that arrive while the deck compiles stay queued, so none are lost.
 struct Watcher {
-    deps: Sender<Vec<PathBuf>>,
+    notify: RecommendedWatcher,
+    dirs: HashSet<PathBuf>,
+    tx: Sender<WatchMsg>,
     changed: Receiver<()>,
+}
+
+enum WatchMsg {
+    Files(Vec<PathBuf>),
+    Event(notify::Result<notify::Event>),
 }
 
 impl Watcher {
     fn start(ctx: egui::Context, deps: Vec<PathBuf>) -> Result<Self> {
-        let mut files = typst_kit::watcher::Watcher::new(None).map_err(|e| anyhow!("{e}"))?;
-        let (deps_tx, deps_rx) = mpsc::channel();
-        let (changed_tx, changed_rx) = mpsc::channel();
+        let (tx, rx) = mpsc::channel();
+        let (changed_tx, changed) = mpsc::channel();
+        let events = tx.clone();
+        let notify = notify::recommended_watcher(move |event| {
+            let _ = events.send(WatchMsg::Event(event));
+        })?;
         thread::spawn(move || {
-            while let Ok(deps) = deps_rx.recv() {
-                // Skip lists that a newer compile has replaced.
-                let deps = deps_rx.try_iter().last().unwrap_or(deps);
-                if let Err(e) = files.update(deps).and_then(|()| files.wait()) {
-                    eprintln!("polyclops: stopped watching: {e}");
-                    return;
+            let mut files = HashSet::new();
+            // When the first change not yet reported came in.
+            let mut first: Option<Instant> = None;
+            loop {
+                let wait = first.map_or(Duration::MAX, |first| {
+                    SAVE_SETTLE.min(SAVE_SETTLE_MAX.saturating_sub(first.elapsed()))
+                });
+                match rx.recv_timeout(wait) {
+                    Ok(WatchMsg::Files(list)) => files = list.into_iter().collect(),
+                    Ok(WatchMsg::Event(Ok(event))) => {
+                        if is_change(event.kind) && event.paths.iter().any(|p| files.contains(p)) {
+                            first.get_or_insert_with(Instant::now);
+                        }
+                    }
+                    Ok(WatchMsg::Event(Err(e))) => eprintln!("polyclops: watching: {e}"),
+                    Err(RecvTimeoutError::Timeout) => {
+                        first = None;
+                        if changed_tx.send(()).is_err() {
+                            return;
+                        }
+                        ctx.request_repaint();
+                    }
+                    Err(RecvTimeoutError::Disconnected) => return,
                 }
-                if changed_tx.send(()).is_err() {
-                    return;
-                }
-                ctx.request_repaint();
             }
         });
-        let watcher = Self {
-            deps: deps_tx,
-            changed: changed_rx,
+        let mut watcher = Self {
+            notify,
+            dirs: HashSet::new(),
+            tx,
+            changed,
         };
         watcher.watch(deps);
         Ok(watcher)
     }
 
     /// Watches exactly these files from now on.
-    fn watch(&self, deps: Vec<PathBuf>) {
-        // Fails only if the thread has stopped, which it reported.
-        let _ = self.deps.send(deps);
+    fn watch(&mut self, deps: Vec<PathBuf>) {
+        let dirs: HashSet<PathBuf> = deps
+            .iter()
+            .filter_map(|path| path.parent())
+            .map(Path::to_path_buf)
+            .collect();
+        for dir in self.dirs.difference(&dirs) {
+            let _ = self.notify.unwatch(dir);
+        }
+        for dir in dirs.difference(&self.dirs) {
+            if let Err(e) = self.notify.watch(dir, RecursiveMode::NonRecursive) {
+                eprintln!("polyclops: cannot watch {}: {e}", dir.display());
+            }
+        }
+        self.dirs = dirs;
+        // Fails only if the thread has stopped.
+        let _ = self.tx.send(WatchMsg::Files(deps));
     }
 
     /// True if a file changed since the last call.
@@ -228,11 +280,23 @@ impl Watcher {
     }
 }
 
+/// Whether an event can change what a compile reads. Like `typst watch`, this
+/// ignores reads and metadata-only changes such as `touch`.
+const fn is_change(kind: EventKind) -> bool {
+    !matches!(
+        kind,
+        EventKind::Access(_)
+            | EventKind::Other
+            | EventKind::Modify(ModifyKind::Metadata(_) | ModifyKind::Other)
+    )
+}
+
 struct App {
     compiler: Compiler,
     compiled: Compiled,
     page: usize,
-    pages: HashMap<usize, TextureHandle>,
+    /// Rendered pages by index, with a hash of the page they show.
+    pages: HashMap<usize, (u128, TextureHandle)>,
     players: HashMap<PathBuf, Player>,
     status: Option<String>,
     watcher: Option<Watcher>,
@@ -248,9 +312,9 @@ impl App {
         if !self.pages.contains_key(&self.page) {
             let page = self.compiled.document.pages().get(self.page)?;
             let texture = upload_page(ctx, self.page, render_page(page));
-            self.pages.insert(self.page, texture);
+            self.pages.insert(self.page, (hash128(page), texture));
         }
-        self.pages.get(&self.page).map(TextureHandle::id)
+        self.pages.get(&self.page).map(|(_, texture)| texture.id())
     }
 
     fn reload(&mut self) {
@@ -267,7 +331,10 @@ impl App {
                     None
                 };
                 self.compiled = c;
-                self.pages.clear();
+                // Keep the pictures of pages the edit did not change.
+                let pages = self.compiled.document.pages();
+                self.pages
+                    .retain(|&i, (hash, _)| pages.get(i).is_some_and(|p| hash128(p) == *hash));
                 self.players.clear();
                 self.page = edited.unwrap_or(self.page).min(self.last_page());
                 self.status = None;
@@ -275,7 +342,7 @@ impl App {
             Err(e) => self.status = Some(format!("{e:#}")),
         }
         // On an error this keeps watching the files of the last good compile.
-        if let Some(watcher) = &self.watcher {
+        if let Some(watcher) = &mut self.watcher {
             watcher.watch(self.compiled.deps.clone());
         }
     }
@@ -389,10 +456,10 @@ impl eframe::App for App {
 }
 
 /// Compiles the deck and draws its first page, ready to show.
-fn load(input: &Path, root: Option<&Path>) -> Result<(Compiler, Compiled, Option<ColorImage>)> {
+fn load(input: &Path, root: Option<&Path>) -> Result<(Compiler, Compiled, Option<RenderedPage>)> {
     let mut compiler = Compiler::new(input, root)?;
     let deck = compiler.compile()?;
-    let first = deck.document.pages().first().map(render_page);
+    let first = (deck.document.pages().first()).map(|page| (hash128(page), render_page(page)));
     Ok((compiler, deck, first))
 }
 
@@ -428,7 +495,7 @@ pub fn run(input: PathBuf, root: Option<PathBuf>, settings: Config) -> Result<()
                 None
             };
             let pages = first
-                .map(|image| (0, upload_page(&cc.egui_ctx, 0, image)))
+                .map(|(hash, image)| (0, (hash, upload_page(&cc.egui_ctx, 0, image))))
                 .into_iter()
                 .collect();
             Ok(Box::new(App {
