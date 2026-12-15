@@ -4,7 +4,7 @@ A Rust CLI that presents a Typst file as a slideshow in which GIFs play. PDFs
 cannot hold playing GIFs, so polyclops compiles the deck with the `typst`
 crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
 
-    polyclops deck.typ [--watch] [--windowed] [--pdf out.pdf]
+    polyclops deck.typ [--watch] [--windowed] [--root DIR] [--pdf out.pdf]
     polyclops init [DIR]       # write polyclops.typ so editors resolve `gif`
     polyclops config [--path]  # open (or locate) ~/.config/polyclops/config.toml
 
@@ -16,9 +16,13 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
    the box (`w`, `h`) and the picture inside it (`dx`, `dy`, `iw`, `ih`), in pt.
    The picture rect differs from the box for `fit: "contain"` / `"cover"`.
 2. **Compile** (`src/compile.rs`): `Compiler` owns one `PolyWorld` (a custom
-   Typst `World`). The user's text gets `#import "/__polyclops.typ": gif;`
-   glued onto line 1 (so line numbers stay right), and the prelude is served
-   from that virtual path. After compiling, `find_gifs` queries the label and
+   Typst `World`). The project root is `--root` or the deck's folder. The
+   user's text gets `#import "__polyclops.typ": gif;` glued onto line 1 (so
+   line numbers stay right), and the prelude is served from that virtual path
+   **in the deck's folder**: `image` inside `gif` resolves paths from the
+   prelude's location, so this keeps `gif("a.gif")` relative to the deck.
+   After compiling, `find_gifs` queries the label, resolves each path with
+   `VirtualPath::join` + `realize` (Typst's rules, `/a.gif` from the root) and
    reads each marker's page position from the introspector.
 3. **Viewer** (`src/viewer.rs`): egui/eframe window. Pages are rendered with
    `typst-render` at ~2560 px wide and cached as textures. At start-up `run`

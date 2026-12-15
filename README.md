@@ -9,6 +9,11 @@ Present a Typst file as a slideshow in which GIFs play.
     polyclops deck.typ            # present (full screen by default)
     polyclops deck.typ --watch    # reload when the deck or its files change
     polyclops deck.typ --pdf out.pdf
+    polyclops template/main.typ --root .   # let the deck import ../lib.typ
+
+As in Typst, the project root (default: the deck's folder) limits which files
+the deck can read; set it with `--root`. `gif` paths work like `image` paths:
+`"a.gif"` is relative to the deck, `"/a.gif"` to the root.
 
 Keys: arrows, Space, PageUp/PageDown, Home/End to move; `F` full screen;
 `R` reload; `Esc` leaves full screen, then quits; `Q` quits.

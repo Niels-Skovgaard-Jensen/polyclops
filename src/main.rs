@@ -21,6 +21,9 @@ struct Cli {
     command: Option<Cmd>,
     /// The Typst file to present.
     input: Option<PathBuf>,
+    /// Project root: files outside it cannot be read. Default: the deck's folder.
+    #[arg(long, value_name = "DIR")]
+    root: Option<PathBuf>,
     /// Also write a PDF (GIFs appear as their first frame) and exit.
     #[arg(long, value_name = "FILE")]
     pdf: Option<PathBuf>,
@@ -134,11 +137,11 @@ fn main() -> Result<()> {
         follow_edits: cli.follow_edits.unwrap_or(config.follow_edits),
     };
     if let Some(out) = cli.pdf {
-        let compiled = Compiler::new(&input)?.compile()?;
+        let compiled = Compiler::new(&input, cli.root.as_deref())?.compile()?;
         let bytes = typst_pdf::pdf(&compiled.document, &typst_pdf::PdfOptions::default())
             .map_err(|e| anyhow!("PDF export failed: {e:?}"))?;
         std::fs::write(&out, bytes).with_context(|| format!("writing {}", out.display()))?;
         return Ok(());
     }
-    viewer::run(input, settings)
+    viewer::run(input, cli.root, settings)
 }

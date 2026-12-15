@@ -389,18 +389,18 @@ impl eframe::App for App {
 }
 
 /// Compiles the deck and draws its first page, ready to show.
-fn load(input: &Path) -> Result<(Compiler, Compiled, Option<ColorImage>)> {
-    let mut compiler = Compiler::new(input)?;
+fn load(input: &Path, root: Option<&Path>) -> Result<(Compiler, Compiled, Option<ColorImage>)> {
+    let mut compiler = Compiler::new(input, root)?;
     let deck = compiler.compile()?;
     let first = deck.document.pages().first().map(render_page);
     Ok((compiler, deck, first))
 }
 
 /// Opens the presentation window.
-pub fn run(input: PathBuf, settings: Config) -> Result<()> {
+pub fn run(input: PathBuf, root: Option<PathBuf>, settings: Config) -> Result<()> {
     // Compile while the window and GPU start up. The window stays hidden until
     // its first frame, so a deck that fails to compile still exits without one.
-    let loading = thread::spawn(move || load(&input));
+    let loading = thread::spawn(move || load(&input, root.as_deref()));
     let failed = Cell::new(None);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()

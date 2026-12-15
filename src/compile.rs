@@ -21,9 +21,10 @@ use typst_kit::packages::SystemPackages;
 use typst_layout::{PagedDocument, PagedIntrospector};
 
 pub const PRELUDE: &str = include_str!("prelude.typ");
-const PRELUDE_PATH: &str = "/__polyclops.typ";
+/// The prelude's virtual file name, in the deck's folder.
+const PRELUDE_NAME: &str = "__polyclops.typ";
 /// Prepended to the user's file, on the same line so line numbers stay intact.
-const IMPORT: &str = "#import \"/__polyclops.typ\": gif;";
+const IMPORT: &str = "#import \"__polyclops.typ\": gif;";
 
 /// A GIF placed on a page. Coordinates are in typographic points.
 #[derive(Debug, Clone)]
@@ -102,6 +103,8 @@ struct PolyWorld {
     library: &'static LazyHash<Library>,
     fonts: &'static FontStore,
     root: PathBuf,
+    /// The deck's folder inside the project; `gif` paths resolve from here.
+    deck_dir: VirtualPath,
     input: PathBuf,
     files: FileStore<SystemFiles>,
     main: FileId,
@@ -131,25 +134,42 @@ impl PolyWorld {
         paths
     }
 
-    fn new(input: &Path) -> Result<Self> {
+    /// `root` is the project root; by default the deck's folder, as in Typst.
+    fn new(input: &Path, root: Option<&Path>) -> Result<Self> {
         let input = input
             .canonicalize()
             .with_context(|| format!("cannot open {}", input.display()))?;
-        let root = input.parent().context("input has no parent directory")?;
-        let vpath =
-            VirtualPath::virtualize(root, &input).map_err(|e| anyhow!("bad input path: {e:?}"))?;
+        let root = match root {
+            Some(root) => root
+                .canonicalize()
+                .with_context(|| format!("cannot open root {}", root.display()))?,
+            None => input
+                .parent()
+                .context("input has no parent directory")?
+                .to_path_buf(),
+        };
+        let vpath = VirtualPath::virtualize(&root, &input).map_err(|_| {
+            anyhow!(
+                "{} is not inside the root {}",
+                input.display(),
+                root.display()
+            )
+        })?;
+        // The prelude sits next to the deck, so the paths `gif` gets resolve
+        // from the deck's folder, as `image` paths in the deck do.
+        let deck_dir = vpath.parent().context("input has no parent directory")?;
+        let prelude_path = deck_dir.join(PRELUDE_NAME).map_err(|e| anyhow!("{e:?}"))?;
         let main = RootedPath::new(VirtualRoot::Project, vpath).intern();
-        let prelude_path = VirtualPath::new(PRELUDE_PATH).map_err(|e| anyhow!("{e:?}"))?;
         let prelude = RootedPath::new(VirtualRoot::Project, prelude_path).intern();
 
         let packages = SystemPackages::new(SystemDownloader::new("polyclops"));
-        let files = FileStore::new(SystemFiles::new(FsRoot::new(root.into()), packages));
-        let root = root.to_path_buf();
+        let files = FileStore::new(SystemFiles::new(FsRoot::new(root.clone()), packages));
 
         Ok(Self {
             library: LIBRARY.get_or_init(|| LazyHash::new(Library::builder().build())),
             fonts: shared_fonts(),
             root,
+            deck_dir,
             input,
             files,
             main,
@@ -213,9 +233,10 @@ pub struct Compiler {
 }
 
 impl Compiler {
-    pub fn new(input: &Path) -> Result<Self> {
+    /// `root` is the project root; by default the deck's folder, as in Typst.
+    pub fn new(input: &Path, root: Option<&Path>) -> Result<Self> {
         Ok(Self {
-            world: PolyWorld::new(input)?,
+            world: PolyWorld::new(input, root)?,
         })
     }
 
@@ -249,7 +270,9 @@ impl Compiler {
                 bail!("typst compilation failed: {}", messages.join("; "));
             }
         };
-        let gifs = find_gifs(&document, &world.root);
+        // Typst's own rules: `/a.gif` is from the root, `a.gif` from the deck.
+        let resolve = |path: &str| world.deck_dir.join(path).ok()?.realize(&world.root).ok();
+        let gifs = find_gifs(&document, resolve);
         let deps = world.dependencies();
         Ok(Compiled {
             document,
@@ -260,7 +283,10 @@ impl Compiler {
     }
 }
 
-fn find_gifs(document: &PagedDocument, base: &Path) -> Vec<GifPlacement> {
+fn find_gifs(
+    document: &PagedDocument,
+    resolve: impl Fn(&str) -> Option<PathBuf>,
+) -> Vec<GifPlacement> {
     let Some(label) = Label::new(PicoStr::intern("polyclops-media")) else {
         return Vec::new();
     };
@@ -268,7 +294,7 @@ fn find_gifs(document: &PagedDocument, base: &Path) -> Vec<GifPlacement> {
     introspector
         .query(&Selector::Label(label))
         .iter()
-        .filter_map(|elem| placement(elem, introspector, base))
+        .filter_map(|elem| placement(elem, introspector, &resolve))
         .collect()
 }
 
@@ -276,7 +302,7 @@ fn find_gifs(document: &PagedDocument, base: &Path) -> Vec<GifPlacement> {
 fn placement(
     elem: &Content,
     introspector: &PagedIntrospector,
-    base: &Path,
+    resolve: impl Fn(&str) -> Option<PathBuf>,
 ) -> Option<GifPlacement> {
     let meta = elem.to_packed::<MetadataElem>()?;
     let Value::Dict(dict) = &meta.value else {
@@ -298,7 +324,7 @@ fn placement(
     let pos = introspector.position(elem.location()?)?;
     Some(GifPlacement {
         page: pos.page.get() - 1,
-        path: base.join(path.as_str()),
+        path: resolve(path.as_str())?,
         x: to_f32(pos.point.x.to_pt()),
         y: to_f32(pos.point.y.to_pt()),
         w: num("w")?,
@@ -322,14 +348,45 @@ mod tests {
     use super::*;
 
     fn compiler(path: &str) -> Compiler {
-        Compiler::new(Path::new(path)).expect("opens")
+        Compiler::new(Path::new(path), None).expect("opens")
+    }
+
+    #[test]
+    fn root_lets_a_deck_reach_up_and_gifs_resolve_like_typst() {
+        let root = std::env::temp_dir().join(format!("polyclops-root-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("deck")).expect("temp dir");
+        std::fs::copy("examples/ball.gif", root.join("ball.gif")).expect("copy gif");
+        std::fs::write(root.join("lib.typ"), "#let who = [lib]").expect("write");
+        let deck = root.join("deck/main.typ");
+        let text = "#import \"../lib.typ\": who\n#who\n\
+                    #gif(\"/ball.gif\", width: 2cm)\n#gif(\"../ball.gif\", width: 2cm)\n";
+        std::fs::write(&deck, text).expect("write");
+
+        assert!(
+            Compiler::new(&deck, None)
+                .expect("opens")
+                .compile()
+                .is_err()
+        );
+        let compiled = Compiler::new(&deck, Some(&root))
+            .expect("opens")
+            .compile()
+            .expect("compiles");
+        let gif = root.canonicalize().expect("exists").join("ball.gif");
+        let paths: Vec<_> = compiled.gifs.iter().map(|g| &g.path).collect();
+        assert_eq!(paths, [&gif, &gif]);
+        // A root that does not contain the deck is an error.
+        std::fs::create_dir_all(root.join("other")).expect("temp dir");
+        let outside = Compiler::new(&deck, Some(&root.join("other")));
+        assert!(outside.is_err_and(|e| e.to_string().contains("is not inside the root")));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn finds_the_page_of_an_edit() {
         let path = Path::new("examples/demo.typ");
         let text = std::fs::read_to_string(path).expect("readable");
-        let mut compiler = Compiler::new(path).expect("opens");
+        let mut compiler = Compiler::new(path, None).expect("opens");
         let old = compiler.compile_text(&text).expect("compiles");
         let mut page_of = |from: &str, to: &str| {
             let new = compiler
