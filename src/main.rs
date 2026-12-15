@@ -3,9 +3,9 @@
 mod compile;
 mod viewer;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 
 /// Present a Typst file as a slideshow. GIFs added with `#gif("a.gif")` play.
@@ -19,9 +19,9 @@ struct Cli {
     /// Also write a PDF (GIFs appear as their first frame) and exit.
     #[arg(long, value_name = "FILE")]
     pdf: Option<PathBuf>,
-    /// Start in full screen.
+    /// Start in a window instead of full screen (press F to toggle).
     #[arg(short, long)]
-    fullscreen: bool,
+    windowed: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -38,10 +38,10 @@ enum Command {
     },
 }
 
-fn init(dir: &std::path::Path, force: bool) -> Result<()> {
+fn init(dir: &Path, force: bool) -> Result<()> {
     let path = dir.join("polyclops.typ");
     if path.exists() && !force {
-        anyhow::bail!("{} exists; use --force to overwrite", path.display());
+        bail!("{} exists; use --force to overwrite", path.display());
     }
     std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     std::fs::write(&path, compile::PRELUDE)
@@ -57,14 +57,14 @@ fn main() -> Result<()> {
         return init(&dir, force);
     }
     let Some(input) = cli.input else {
-        anyhow::bail!("no input file; usage: polyclops <FILE> or polyclops init");
+        bail!("no input file; usage: polyclops <FILE> or polyclops init");
     };
     let compiled = compile::compile(&input)?;
     if let Some(out) = cli.pdf {
         let bytes = typst_pdf::pdf(&compiled.document, &typst_pdf::PdfOptions::default())
-            .map_err(|e| anyhow::anyhow!("PDF export failed: {e:?}"))?;
+            .map_err(|e| anyhow!("PDF export failed: {e:?}"))?;
         std::fs::write(&out, bytes).with_context(|| format!("writing {}", out.display()))?;
         return Ok(());
     }
-    viewer::run(input, compiled, cli.fullscreen)
+    viewer::run(input, compiled, !cli.windowed)
 }

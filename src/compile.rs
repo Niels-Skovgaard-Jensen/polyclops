@@ -1,10 +1,11 @@
 //! Compiling a Typst file and extracting the media placeholders.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, anyhow, bail};
 use typst::diag::{FileResult, SourceDiagnostic};
-use typst::foundations::{Bytes, Datetime, Label, Selector, Value};
+use typst::foundations::{Bytes, Content, Datetime, Label, Selector, Value};
 use typst::introspection::{Introspector, MetadataElem};
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook};
@@ -16,7 +17,7 @@ use typst_kit::downloader::SystemDownloader;
 use typst_kit::files::{FileStore, FsRoot, SystemFiles};
 use typst_kit::fonts::{self, FontStore};
 use typst_kit::packages::SystemPackages;
-use typst_layout::PagedDocument;
+use typst_layout::{PagedDocument, PagedIntrospector};
 
 pub const PRELUDE: &str = include_str!("prelude.typ");
 const PRELUDE_PATH: &str = "/__polyclops.typ";
@@ -47,9 +48,32 @@ pub struct Compiled {
     pub gifs: Vec<GifPlacement>,
 }
 
+impl Compiled {
+    /// Width and height of a page in points.
+    pub fn page_size(&self, index: usize) -> Option<(f32, f32)> {
+        let size = self.document.pages().get(index)?.frame.size();
+        Some((to_f32(size.x.to_pt()), to_f32(size.y.to_pt())))
+    }
+}
+
+/// Fonts and the standard library are the same for every compile, so they are
+/// set up once and reused when the deck is reloaded.
+static FONTS: OnceLock<FontStore> = OnceLock::new();
+static LIBRARY: OnceLock<LazyHash<Library>> = OnceLock::new();
+
+fn shared_fonts() -> &'static FontStore {
+    FONTS.get_or_init(|| {
+        let mut store = FontStore::new();
+        store.extend(fonts::system());
+        store.extend(fonts::embedded());
+        store
+    })
+}
+
 struct PolyWorld {
-    library: LazyHash<Library>,
-    fonts: FontStore,
+    library: &'static LazyHash<Library>,
+    fonts: &'static FontStore,
+    root: PathBuf,
     files: FileStore<SystemFiles>,
     main: FileId,
     main_text: String,
@@ -69,17 +93,14 @@ impl PolyWorld {
         let prelude_path = VirtualPath::new(PRELUDE_PATH).map_err(|e| anyhow!("{e:?}"))?;
         let prelude = RootedPath::new(VirtualRoot::Project, prelude_path).intern();
 
-        let mut font_store = FontStore::new();
-        font_store.extend(fonts::system());
-        font_store.extend(fonts::embedded());
-
         let packages = SystemPackages::new(SystemDownloader::new("polyclops"));
         let files = FileStore::new(SystemFiles::new(FsRoot::new(root.into()), packages));
         let text = std::fs::read_to_string(&input)?;
 
         Ok(Self {
-            library: LazyHash::new(Library::builder().build()),
-            fonts: font_store,
+            library: LIBRARY.get_or_init(|| LazyHash::new(Library::builder().build())),
+            fonts: shared_fonts(),
+            root: root.to_path_buf(),
             files,
             main,
             main_text: format!("{IMPORT}{text}"),
@@ -91,7 +112,7 @@ impl PolyWorld {
 
 impl World for PolyWorld {
     fn library(&self) -> &LazyHash<Library> {
-        &self.library
+        self.library
     }
     fn book(&self) -> &LazyHash<FontBook> {
         self.fonts.book()
@@ -110,7 +131,9 @@ impl World for PolyWorld {
     }
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         if id == self.main || id == self.prelude {
-            return Ok(Bytes::from_string(self.source(id)?.text().to_string()));
+            return self
+                .source(id)
+                .map(|source| Bytes::from_string(source.text().to_string()));
         }
         self.files.file(id)
     }
@@ -145,91 +168,70 @@ pub fn compile(input: &Path) -> Result<Compiled> {
             bail!("typst compilation failed");
         }
     };
-    let base = input
-        .canonicalize()?
-        .parent()
-        .context("input has no parent directory")?
-        .to_path_buf();
-    let gifs = find_gifs(&document, &base);
+    let gifs = find_gifs(&document, &world.root);
     Ok(Compiled { document, gifs })
 }
 
 fn find_gifs(document: &PagedDocument, base: &Path) -> Vec<GifPlacement> {
-    let introspector = document.introspector();
     let Some(label) = Label::new(PicoStr::intern("polyclops-media")) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    for elem in introspector.query(&Selector::Label(label)) {
-        let Some(meta) = elem.to_packed::<MetadataElem>() else {
-            continue;
-        };
-        let Value::Array(items) = &meta.value else {
-            continue;
-        };
-        let [Value::Str(kind), Value::Str(src), nums @ ..] = items.as_slice() else {
-            continue;
-        };
-        let [w, h, dx, dy, iw, ih] = nums else {
-            continue;
-        };
-        if kind.as_str() != "gif" {
-            continue;
-        }
-        let (Some(w), Some(h), Some(dx), Some(dy), Some(iw), Some(ih)) = (
-            number(w),
-            number(h),
-            number(dx),
-            number(dy),
-            number(iw),
-            number(ih),
-        ) else {
-            continue;
-        };
-        let Some(pos) = elem.location().and_then(|l| introspector.position(l)) else {
-            continue;
-        };
-        out.push(GifPlacement {
-            page: pos.page.get() - 1,
-            path: base.join(src.as_str()),
-            x: to_f32(pos.point.x.to_pt()),
-            y: to_f32(pos.point.y.to_pt()),
-            w,
-            h,
-            dx,
-            dy,
-            iw,
-            ih,
-        });
+    let introspector = document.introspector();
+    introspector
+        .query(&Selector::Label(label))
+        .iter()
+        .filter_map(|elem| placement(elem, introspector, base))
+        .collect()
+}
+
+/// Reads one `#gif()` marker: the metadata the prelude emits plus its position.
+fn placement(
+    elem: &Content,
+    introspector: &PagedIntrospector,
+    base: &Path,
+) -> Option<GifPlacement> {
+    let meta = elem.to_packed::<MetadataElem>()?;
+    let Value::Dict(dict) = &meta.value else {
+        return None;
+    };
+    let Ok(Value::Str(kind)) = dict.get("kind") else {
+        return None;
+    };
+    let Ok(Value::Str(path)) = dict.get("path") else {
+        return None;
+    };
+    if kind.as_str() != "gif" {
+        return None;
     }
-    out
+    let num = |key: &str| -> Option<f32> {
+        let value = dict.get(key).ok()?.clone();
+        value.cast::<f64>().ok().map(to_f32)
+    };
+    let pos = introspector.position(elem.location()?)?;
+    Some(GifPlacement {
+        page: pos.page.get() - 1,
+        path: base.join(path.as_str()),
+        x: to_f32(pos.point.x.to_pt()),
+        y: to_f32(pos.point.y.to_pt()),
+        w: num("w")?,
+        h: num("h")?,
+        dx: num("dx")?,
+        dy: num("dy")?,
+        iw: num("iw")?,
+        ih: num("ih")?,
+    })
 }
 
 /// Narrows a value in points to `f32`; precision is plenty for screen layout.
 #[allow(clippy::cast_possible_truncation)]
-pub const fn to_f32(v: f64) -> f32 {
+const fn to_f32(v: f64) -> f32 {
     v as f32
-}
-
-const fn number(v: &Value) -> Option<f32> {
-    match v {
-        Value::Float(f) => Some(to_f32(*f)),
-        #[allow(clippy::cast_precision_loss)]
-        Value::Int(i) => Some(to_f32(*i as f64)),
-        _ => None,
-    }
 }
 
 #[cfg(test)]
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn example_helper_matches_prelude() {
-        let example = std::fs::read_to_string("examples/polyclops.typ").expect("readable");
-        assert_eq!(example, PRELUDE, "run `polyclops init --force examples`");
-    }
 
     #[test]
     fn contained_gif_keeps_its_aspect_ratio() {

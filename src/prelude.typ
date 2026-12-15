@@ -1,8 +1,8 @@
 // Injected by polyclops. Do not edit.
 // `gif` draws the first frame of a GIF (so PDF export looks right) and
 // records its position and size so the viewer can play it on top.
-// The metadata holds the box (width, height) and the picture inside it
-// (offset x, offset y, width, height), all in points.
+// The metadata is a dictionary: `kind`, `path`, the box (`w`, `h`) and the
+// picture inside it (`dx`, `dy`, `iw`, `ih`), all in points.
 #let gif(path, width: 100%, height: auto, fit: "contain") = layout(size => {
   let img = image(path, width: width, height: height, fit: fit)
   let m = measure(width: size.width, height: size.height, img)
@@ -17,10 +17,14 @@
   }
   block(width: m.width, height: m.height, breakable: false, {
     [#metadata((
-      "gif", path,
-      m.width / 1pt, m.height / 1pt,
-      (m.width - iw) / 2 / 1pt, (m.height - ih) / 2 / 1pt,
-      iw / 1pt, ih / 1pt,
+      kind: "gif",
+      path: path,
+      w: m.width / 1pt,
+      h: m.height / 1pt,
+      dx: (m.width - iw) / 2 / 1pt,
+      dy: (m.height - ih) / 2 / 1pt,
+      iw: iw / 1pt,
+      ih: ih / 1pt,
     )) <polyclops-media>]
     img
   })

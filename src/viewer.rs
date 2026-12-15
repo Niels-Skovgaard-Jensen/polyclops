@@ -2,19 +2,20 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use eframe::egui::{
-    self, Color32, ColorImage, Key, Rect, TextureHandle, TextureOptions, pos2, vec2,
+    self, Color32, ColorImage, Key, Rect, TextureHandle, TextureId, TextureOptions, pos2, vec2,
 };
 use image::AnimationDecoder;
 use image::codecs::gif::GifDecoder;
+use typst::utils::Scalar;
 use typst_render::RenderOptions;
 
-use crate::compile::{self, Compiled, GifPlacement};
+use crate::compile::{Compiled, GifPlacement};
 
 /// How long the mouse must be still before the cursor is hidden in full screen.
 const CURSOR_HIDE_AFTER: Duration = Duration::from_secs(2);
@@ -22,19 +23,25 @@ const CURSOR_HIDE_AFTER: Duration = Duration::from_secs(2);
 /// Target width in pixels of rendered pages.
 const PAGE_PIXELS: f32 = 2560.0;
 
-/// A decoded frame and how long to show it.
-type FrameMsg = (ColorImage, Duration);
+/// How often to check for a new GIF frame that is not ready yet.
+const FRAME_POLL: Duration = Duration::from_millis(4);
+
+/// The whole texture.
+const FULL_UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+
+/// A decoded GIF frame and how long to show it, or an error message.
+type Msg = Result<(ColorImage, Duration), String>;
 
 /// Plays a GIF by decoding it on a background thread, one frame at a time.
 ///
 /// Only a few frames are ever in memory, so long or large GIFs (for example
 /// screen recordings) work. The thread stops when the player is dropped.
 struct Player {
-    rx: Receiver<Result<FrameMsg, String>>,
+    rx: Receiver<Msg>,
     texture: Option<TextureHandle>,
     shown_at: Instant,
     delay: Duration,
-    failed: bool,
+    finished: bool,
 }
 
 impl Player {
@@ -46,14 +53,13 @@ impl Player {
             texture: None,
             shown_at: Instant::now(),
             delay: Duration::ZERO,
-            failed: false,
+            finished: false,
         }
     }
 
     /// Shows the next frame if the current one has been up long enough.
-    fn update(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
-        let due = self.texture.is_none() || self.shown_at.elapsed() >= self.delay;
-        if due && !self.failed {
+    fn update(&mut self, ctx: &egui::Context) -> Option<TextureId> {
+        if !self.finished && self.shown_at.elapsed() >= self.delay {
             match self.rx.try_recv() {
                 Ok(Ok((image, delay))) => {
                     if let Some(texture) = &mut self.texture {
@@ -66,32 +72,38 @@ impl Player {
                 }
                 Ok(Err(message)) => {
                     eprintln!("polyclops: {message}");
-                    self.failed = true;
+                    self.finished = true;
                 }
-                Err(_) => {}
+                Err(TryRecvError::Disconnected) => self.finished = true,
+                Err(TryRecvError::Empty) => {}
             }
         }
-        self.texture.as_ref()
+        self.texture.as_ref().map(TextureHandle::id)
+    }
+
+    /// When the window next needs to redraw for this GIF, if it still plays.
+    fn next_repaint(&self) -> Option<Duration> {
+        (!self.finished).then(|| {
+            self.delay
+                .saturating_sub(self.shown_at.elapsed())
+                .max(FRAME_POLL)
+        })
     }
 }
 
 /// Decodes `path` in a loop, sending frames until the receiver is dropped.
-fn stream_gif(path: &Path, tx: &SyncSender<Result<FrameMsg, String>>) {
-    loop {
-        match stream_once(path, tx) {
-            Ok(true) => {}
-            Ok(false) => return,
-            Err(e) => {
-                // A failed send only means the player is gone already.
-                let _ = tx.send(Err(format!("{}: {e:#}", path.display())));
-                return;
-            }
+fn stream_gif(path: &Path, tx: &SyncSender<Msg>) {
+    let error = loop {
+        if let Err(e) = stream_once(path, tx) {
+            break e;
         }
-    }
+    };
+    // If the player is gone already, nobody reads this and the send just fails.
+    let _ = tx.send(Err(format!("{}: {error:#}", path.display())));
 }
 
-/// Sends every frame once. Returns `Ok(false)` if the receiver is gone.
-fn stream_once(path: &Path, tx: &SyncSender<Result<FrameMsg, String>>) -> Result<bool> {
+/// Sends every frame once. Fails if the file is bad or the receiver is gone.
+fn stream_once(path: &Path, tx: &SyncSender<Msg>) -> Result<()> {
     let file = std::io::BufReader::new(std::fs::File::open(path)?);
     let decoder = GifDecoder::new(file)?;
     let mut count = 0_usize;
@@ -102,15 +114,67 @@ fn stream_once(path: &Path, tx: &SyncSender<Result<FrameMsg, String>>) -> Result
         let buf = frame.into_buffer();
         let size = [buf.width() as usize, buf.height() as usize];
         let image = ColorImage::from_rgba_unmultiplied(size, buf.as_raw());
-        if tx.send(Ok((image, delay))).is_err() {
-            return Ok(false);
-        }
+        tx.send(Ok((image, delay)))
+            .map_err(|_| anyhow!("player closed"))?;
         count += 1;
     }
     if count == 0 {
         return Err(anyhow!("no frames"));
     }
-    Ok(true)
+    Ok(())
+}
+
+fn is_fullscreen(ctx: &egui::Context) -> bool {
+    ctx.input(|i| i.viewport().fullscreen.unwrap_or(false))
+}
+
+/// Hides the mouse cursor in full screen once it has been still for a while.
+fn update_cursor(ctx: &egui::Context) {
+    if !is_fullscreen(ctx) {
+        return;
+    }
+    let (still, down) = ctx.input(|i| (i.pointer.time_since_last_movement(), i.pointer.any_down()));
+    let hide_after = CURSOR_HIDE_AFTER.as_secs_f32();
+    if down {
+        return;
+    }
+    if still >= hide_after {
+        ctx.set_cursor_icon(egui::CursorIcon::None);
+    } else {
+        ctx.request_repaint_after(Duration::from_secs_f32(hide_after - still));
+    }
+}
+
+fn render_page(
+    ctx: &egui::Context,
+    page: &typst_layout::Page,
+    index: usize,
+    width_pt: f32,
+) -> TextureHandle {
+    let opts = RenderOptions {
+        pixel_per_pt: Scalar::new(f64::from(PAGE_PIXELS / width_pt)),
+        ..RenderOptions::default()
+    };
+    let pixmap = typst_render::render(page, &opts);
+    let size = [pixmap.width() as usize, pixmap.height() as usize];
+    let image = ColorImage::from_rgba_premultiplied(size, pixmap.data());
+    ctx.load_texture(format!("page{index}"), image, TextureOptions::LINEAR)
+}
+
+/// Draws one GIF frame into its box on the page, clipped to the box.
+fn draw_gif(
+    painter: &egui::Painter,
+    page_origin: egui::Pos2,
+    scale: f32,
+    g: &GifPlacement,
+    texture: TextureId,
+) {
+    let origin = page_origin + vec2(g.x, g.y) * scale;
+    let clip = Rect::from_min_size(origin, vec2(g.w, g.h) * scale);
+    let target = Rect::from_min_size(origin + vec2(g.dx, g.dy) * scale, vec2(g.iw, g.ih) * scale);
+    painter
+        .with_clip_rect(clip)
+        .image(texture, target, FULL_UV, Color32::WHITE);
 }
 
 struct App {
@@ -120,102 +184,72 @@ struct App {
     pages: HashMap<usize, TextureHandle>,
     players: HashMap<PathBuf, Player>,
     status: Option<String>,
-    last_mouse_move: Instant,
 }
 
 impl App {
-    fn page_texture(&mut self, ctx: &egui::Context) -> Option<&TextureHandle> {
-        let page = self.page;
-        if let std::collections::hash_map::Entry::Vacant(e) = self.pages.entry(page) {
-            let typst_page = self.compiled.document.pages().get(page)?;
-            let width_pt = compile::to_f32(typst_page.frame.width().to_pt());
-            let opts = RenderOptions {
-                pixel_per_pt: typst::utils::Scalar::new(f64::from(PAGE_PIXELS / width_pt)),
-                ..RenderOptions::default()
-            };
-            let pixmap = typst_render::render(typst_page, &opts);
-            let size = [pixmap.width() as usize, pixmap.height() as usize];
-            let image = ColorImage::from_rgba_premultiplied(size, pixmap.data());
-            e.insert(ctx.load_texture(format!("page{page}"), image, TextureOptions::LINEAR));
+    fn last_page(&self) -> usize {
+        self.compiled.document.pages().len().saturating_sub(1)
+    }
+
+    fn page_texture(&mut self, ctx: &egui::Context) -> Option<TextureId> {
+        if !self.pages.contains_key(&self.page) {
+            let page = self.compiled.document.pages().get(self.page)?;
+            let (width_pt, _) = self.compiled.page_size(self.page)?;
+            let texture = render_page(ctx, page, self.page, width_pt);
+            self.pages.insert(self.page, texture);
         }
-        self.pages.get(&page)
+        self.pages.get(&self.page).map(TextureHandle::id)
     }
 
     fn reload(&mut self) {
-        match compile::compile(&self.input) {
+        match crate::compile::compile(&self.input) {
             Ok(c) => {
                 self.compiled = c;
                 self.pages.clear();
                 self.players.clear();
-                self.page = self
-                    .page
-                    .min(self.compiled.document.pages().len().saturating_sub(1));
+                self.page = self.page.min(self.last_page());
                 self.status = None;
             }
             Err(e) => self.status = Some(format!("{e:#}")),
         }
     }
 
-    /// Hides the mouse cursor in full screen once it has been still for a while.
-    fn update_cursor(&mut self, ctx: &egui::Context) {
-        let (moved, fullscreen) = ctx.input(|i| {
-            (
-                i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_down(),
-                i.viewport().fullscreen.unwrap_or(false),
-            )
-        });
-        if moved {
-            self.last_mouse_move = Instant::now();
-        }
-        if fullscreen && self.last_mouse_move.elapsed() >= CURSOR_HIDE_AFTER {
-            ctx.set_cursor_icon(egui::CursorIcon::None);
-        }
-    }
-
     fn handle_keys(&mut self, ctx: &egui::Context) {
-        let last = self.compiled.document.pages().len().saturating_sub(1);
-        let (next, prev, first, end, full, quit, reload) = ctx.input(|i| {
+        let last = self.last_page();
+        let fullscreen = is_fullscreen(ctx);
+        let mut page = self.page;
+        let (toggle_fullscreen, close, reload) = ctx.input(|i| {
+            let pressed = |keys: &[Key]| keys.iter().any(|&k| i.key_pressed(k));
+            if pressed(&[
+                Key::ArrowRight,
+                Key::ArrowDown,
+                Key::PageDown,
+                Key::Space,
+                Key::Enter,
+            ]) {
+                page = (page + 1).min(last);
+            }
+            if pressed(&[Key::ArrowLeft, Key::ArrowUp, Key::PageUp, Key::Backspace]) {
+                page = page.saturating_sub(1);
+            }
+            if pressed(&[Key::Home]) {
+                page = 0;
+            }
+            if pressed(&[Key::End]) {
+                page = last;
+            }
+            let escape = pressed(&[Key::Escape]);
             (
-                i.key_pressed(Key::ArrowRight)
-                    || i.key_pressed(Key::ArrowDown)
-                    || i.key_pressed(Key::PageDown)
-                    || i.key_pressed(Key::Space)
-                    || i.key_pressed(Key::Enter),
-                i.key_pressed(Key::ArrowLeft)
-                    || i.key_pressed(Key::ArrowUp)
-                    || i.key_pressed(Key::PageUp)
-                    || i.key_pressed(Key::Backspace),
-                i.key_pressed(Key::Home),
-                i.key_pressed(Key::End),
-                i.key_pressed(Key::F) || i.key_pressed(Key::F11),
-                i.key_pressed(Key::Q),
-                i.key_pressed(Key::R),
+                pressed(&[Key::F, Key::F11]) || (escape && fullscreen),
+                pressed(&[Key::Q]) || (escape && !fullscreen),
+                pressed(&[Key::R]),
             )
         });
-        if next {
-            self.page = (self.page + 1).min(last);
+        self.page = page;
+        if toggle_fullscreen {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!fullscreen));
         }
-        if prev {
-            self.page = self.page.saturating_sub(1);
-        }
-        if first {
-            self.page = 0;
-        }
-        if end {
-            self.page = last;
-        }
-        if full {
-            let on = ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(!on));
-        }
-        if ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
-            } else {
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-            }
-        }
-        if quit {
+        if close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
         if reload {
@@ -228,50 +262,40 @@ impl App {
         let avail = ui.available_rect_before_wrap();
         ui.painter().rect_filled(avail, 0.0, Color32::BLACK);
 
-        let Some(tex) = self.page_texture(&ctx).cloned() else {
+        let Some(page_texture) = self.page_texture(&ctx) else {
             return;
         };
-        let Some(typst_page) = self.compiled.document.pages().get(self.page) else {
+        let Some((width_pt, height_pt)) = self.compiled.page_size(self.page) else {
             return;
         };
-        let page_pt = vec2(
-            compile::to_f32(typst_page.frame.width().to_pt()),
-            compile::to_f32(typst_page.frame.height().to_pt()),
-        );
+        let page_pt = vec2(width_pt, height_pt);
         let scale = (avail.width() / page_pt.x).min(avail.height() / page_pt.y);
         let rect = Rect::from_center_size(avail.center(), page_pt * scale);
-        ui.painter().image(
-            tex.id(),
-            rect,
-            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        ui.painter()
+            .image(page_texture, rect, FULL_UV, Color32::WHITE);
 
-        let here: Vec<GifPlacement> = self
-            .compiled
-            .gifs
-            .iter()
-            .filter(|g| g.page == self.page)
-            .cloned()
-            .collect();
-        for g in here {
-            let player = self
-                .players
-                .entry(g.path.clone())
-                .or_insert_with(|| Player::start(g.path.clone()));
-            let Some(texture) = player.update(&ctx) else {
+        let Self {
+            compiled,
+            players,
+            page,
+            ..
+        } = self;
+        let mut next_repaint: Option<Duration> = None;
+        for g in compiled.gifs.iter().filter(|g| g.page == *page) {
+            if !players.contains_key(&g.path) {
+                players.insert(g.path.clone(), Player::start(g.path.clone()));
+            }
+            let Some(player) = players.get_mut(&g.path) else {
                 continue;
             };
-            let origin = rect.min + vec2(g.x, g.y) * scale;
-            let clip = Rect::from_min_size(origin, vec2(g.w, g.h) * scale);
-            let target =
-                Rect::from_min_size(origin + vec2(g.dx, g.dy) * scale, vec2(g.iw, g.ih) * scale);
-            ui.painter().with_clip_rect(clip).image(
-                texture.id(),
-                target,
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
+            if let Some(texture) = player.update(&ctx) {
+                draw_gif(ui.painter(), rect.min, scale, g, texture);
+            }
+            next_repaint = next_repaint.into_iter().chain(player.next_repaint()).min();
+        }
+        // Only redraw on a timer while a GIF plays; a still slide stays idle.
+        if let Some(after) = next_repaint {
+            ctx.request_repaint_after(after);
         }
 
         if let Some(msg) = &self.status {
@@ -283,8 +307,6 @@ impl App {
                 Color32::LIGHT_RED,
             );
         }
-        // Keep animating.
-        ctx.request_repaint_after(Duration::from_millis(16));
     }
 }
 
@@ -292,7 +314,7 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.handle_keys(&ctx);
-        self.update_cursor(&ctx);
+        update_cursor(&ctx);
         self.draw(ui);
     }
 }
@@ -317,7 +339,6 @@ pub fn run(input: PathBuf, compiled: Compiled, fullscreen: bool) -> Result<()> {
                 pages: HashMap::new(),
                 players: HashMap::new(),
                 status: None,
-                last_mouse_move: Instant::now(),
             }))
         }),
     )
