@@ -1,5 +1,6 @@
 //! The slideshow window.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TryRecvError};
@@ -146,19 +147,19 @@ fn update_cursor(ctx: &egui::Context) {
     }
 }
 
-fn render_page(
-    ctx: &egui::Context,
-    page: &typst_layout::Page,
-    index: usize,
-    width_pt: f32,
-) -> TextureHandle {
+/// Draws a page about `PAGE_PIXELS` wide. Needs no UI, so it can run on any
+/// thread.
+fn render_page(page: &typst_layout::Page) -> ColorImage {
     let opts = RenderOptions {
-        pixel_per_pt: Scalar::new(f64::from(PAGE_PIXELS / width_pt)),
+        pixel_per_pt: Scalar::new(f64::from(PAGE_PIXELS) / page.frame.width().to_pt()),
         ..RenderOptions::default()
     };
     let pixmap = typst_render::render(page, &opts);
     let size = [pixmap.width() as usize, pixmap.height() as usize];
-    let image = ColorImage::from_rgba_premultiplied(size, pixmap.data());
+    ColorImage::from_rgba_premultiplied(size, pixmap.data())
+}
+
+fn upload_page(ctx: &egui::Context, index: usize, image: ColorImage) -> TextureHandle {
     ctx.load_texture(format!("page{index}"), image, TextureOptions::LINEAR)
 }
 
@@ -191,7 +192,7 @@ struct Watcher {
 impl Watcher {
     fn start(ctx: egui::Context, deps: Vec<PathBuf>) -> Result<Self> {
         let mut files = typst_kit::watcher::Watcher::new(None).map_err(|e| anyhow!("{e}"))?;
-        let (deps_tx, deps_rx) = mpsc::channel::<Vec<PathBuf>>();
+        let (deps_tx, deps_rx) = mpsc::channel();
         let (changed_tx, changed_rx) = mpsc::channel();
         thread::spawn(move || {
             while let Ok(deps) = deps_rx.recv() {
@@ -246,8 +247,7 @@ impl App {
     fn page_texture(&mut self, ctx: &egui::Context) -> Option<TextureId> {
         if !self.pages.contains_key(&self.page) {
             let page = self.compiled.document.pages().get(self.page)?;
-            let (width_pt, _) = self.compiled.page_size(self.page)?;
-            let texture = render_page(ctx, page, self.page, width_pt);
+            let texture = upload_page(ctx, self.page, render_page(page));
             self.pages.insert(self.page, texture);
         }
         self.pages.get(&self.page).map(TextureHandle::id)
@@ -388,35 +388,64 @@ impl eframe::App for App {
     }
 }
 
+/// Compiles the deck and draws its first page, ready to show.
+fn load(input: &Path) -> Result<(Compiler, Compiled, Option<ColorImage>)> {
+    let mut compiler = Compiler::new(input)?;
+    let deck = compiler.compile()?;
+    let first = deck.document.pages().first().map(render_page);
+    Ok((compiler, deck, first))
+}
+
 /// Opens the presentation window.
-pub fn run(compiler: Compiler, initial: Compiled, settings: Config) -> Result<()> {
+pub fn run(input: PathBuf, settings: Config) -> Result<()> {
+    // Compile while the window and GPU start up. The window stays hidden until
+    // its first frame, so a deck that fails to compile still exits without one.
+    let loading = thread::spawn(move || load(&input));
+    let failed = Cell::new(None);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("polyclops")
             .with_inner_size([1280.0, 720.0])
             .with_fullscreen(settings.fullscreen),
+        // egui only draws the error banner; Typst has already scanned the fonts.
+        system_font_fallback: false,
         ..Default::default()
     };
-    eframe::run_native(
+    let result = eframe::run_native(
         "polyclops",
         options,
-        Box::new(move |cc| {
+        Box::new(|cc| {
+            let loaded =
+                (loading.join()).unwrap_or_else(|_| Err(anyhow!("the compile thread panicked")));
+            let (compiler, deck, first) = loaded.map_err(|e| {
+                let message = e.to_string();
+                failed.set(Some(e));
+                message
+            })?;
             let watcher = if settings.watch {
-                Some(Watcher::start(cc.egui_ctx.clone(), initial.deps.clone())?)
+                Some(Watcher::start(cc.egui_ctx.clone(), deck.deps.clone())?)
             } else {
                 None
             };
+            let pages = first
+                .map(|image| (0, upload_page(&cc.egui_ctx, 0, image)))
+                .into_iter()
+                .collect();
             Ok(Box::new(App {
                 compiler,
-                compiled: initial,
+                compiled: deck,
                 page: 0,
-                pages: HashMap::new(),
+                pages,
                 players: HashMap::new(),
                 status: None,
                 watcher,
                 follow_edits: settings.follow_edits,
             }))
         }),
-    )
-    .map_err(|e| anyhow!("{e}"))
+    );
+    // Report a failed compile as the CLI always has, not as eframe's wrapper.
+    if let Some(e) = failed.take() {
+        return Err(e);
+    }
+    result.map_err(|e| anyhow!("{e}"))
 }

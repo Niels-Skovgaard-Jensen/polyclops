@@ -133,13 +133,12 @@ fn main() -> Result<()> {
         watch: cli.watch.unwrap_or(config.watch),
         follow_edits: cli.follow_edits.unwrap_or(config.follow_edits),
     };
-    let mut compiler = Compiler::new(&input)?;
-    let initial = compiler.compile()?;
     if let Some(out) = cli.pdf {
-        let bytes = typst_pdf::pdf(&initial.document, &typst_pdf::PdfOptions::default())
+        let compiled = Compiler::new(&input)?.compile()?;
+        let bytes = typst_pdf::pdf(&compiled.document, &typst_pdf::PdfOptions::default())
             .map_err(|e| anyhow!("PDF export failed: {e:?}"))?;
         std::fs::write(&out, bytes).with_context(|| format!("writing {}", out.display()))?;
         return Ok(());
     }
-    viewer::run(compiler, initial, settings)
+    viewer::run(input, settings)
 }

@@ -21,7 +21,11 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
    from that virtual path. After compiling, `find_gifs` queries the label and
    reads each marker's page position from the introspector.
 3. **Viewer** (`src/viewer.rs`): egui/eframe window. Pages are rendered with
-   `typst-render` at ~2560 px wide and cached as textures. Each GIF has a
+   `typst-render` at ~2560 px wide and cached as textures. At start-up `run`
+   compiles and renders page 0 on a thread while eframe opens the window and
+   GPU (the window stays hidden until its first frame, so a compile error still
+   exits without one). eframe's own system font scan is off
+   (`system_font_fallback: false`). Each GIF has a
    `Player`: a background thread decodes frames one at a time (loops forever)
    and sends them over a small bounded channel, so memory stays constant even
    for huge GIFs. The UI keeps one texture per GIF and swaps the picture.
@@ -91,4 +95,6 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
 - Presenter view, speaker notes, slide overview.
 - A deck that fails to compile at start-up exits instead of showing the error in
   the window.
-- Pages render on the UI thread on first visit (a short hitch is possible).
+- Pages after the first render on the UI thread on first visit (a short hitch
+  is possible). Reloads also compile on the UI thread. A compile worker thread
+  that owns the `Compiler` would fix both and could show start-up errors too.
