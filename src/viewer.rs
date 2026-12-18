@@ -24,8 +24,13 @@ use crate::config::Config;
 /// How long the mouse must be still before the cursor is hidden in full screen.
 const CURSOR_HIDE_AFTER: Duration = Duration::from_secs(2);
 
-/// Target width in pixels of rendered pages.
-const PAGE_PIXELS: f32 = 2560.0;
+/// Width in pixels of the first page, drawn before the window exists. Once
+/// the window is up, pages are drawn at the size they take on screen.
+const FIRST_PAGE_PIXELS: u32 = 2560;
+
+/// How long the window must keep its size before pages are drawn again at
+/// the new size (a resize or the full-screen animation changes it each frame).
+const RESIZE_SETTLE: Duration = Duration::from_millis(150);
 
 /// How often to check for a new GIF frame that is not ready yet.
 const FRAME_POLL: Duration = Duration::from_millis(4);
@@ -159,11 +164,27 @@ fn update_cursor(ctx: &egui::Context) {
 /// A drawn page and the hash of the page it shows.
 type RenderedPage = (u128, ColorImage);
 
-/// Draws a page about `PAGE_PIXELS` wide. Needs no UI, so it can run on any
-/// thread.
-fn render_page(page: &typst_layout::Page) -> ColorImage {
+/// A page texture, the hash of the page it shows and its width in pixels.
+struct PageTexture {
+    hash: u128,
+    width: u32,
+    texture: TextureHandle,
+}
+
+impl PageTexture {
+    fn new(ctx: &egui::Context, index: usize, hash: u128, width: u32, image: ColorImage) -> Self {
+        Self {
+            hash,
+            width,
+            texture: upload_page(ctx, index, image),
+        }
+    }
+}
+
+/// Draws a page `width` pixels wide. Needs no UI, so it can run on any thread.
+fn render_page(page: &typst_layout::Page, width: u32) -> ColorImage {
     let opts = RenderOptions {
-        pixel_per_pt: Scalar::new(f64::from(PAGE_PIXELS) / page.frame.width().to_pt()),
+        pixel_per_pt: Scalar::new(f64::from(width) / page.frame.width().to_pt()),
         ..RenderOptions::default()
     };
     let pixmap = typst_render::render(page, &opts);
@@ -295,8 +316,10 @@ struct App {
     compiler: Compiler,
     compiled: Compiled,
     page: usize,
-    /// Rendered pages by index, with a hash of the page they show.
-    pages: HashMap<usize, (u128, TextureHandle)>,
+    /// Rendered pages by index.
+    pages: HashMap<usize, PageTexture>,
+    /// The window size last seen and since when, to wait out resizes.
+    window: (egui::Vec2, Instant),
     players: HashMap<PathBuf, Player>,
     status: Option<String>,
     watcher: Option<Watcher>,
@@ -308,13 +331,20 @@ impl App {
         self.compiled.document.pages().len().saturating_sub(1)
     }
 
-    fn page_texture(&mut self, ctx: &egui::Context) -> Option<TextureId> {
-        if !self.pages.contains_key(&self.page) {
+    /// The current page drawn `width` pixels wide. A page drawn at another
+    /// width is kept (and shown scaled) until the window size settles.
+    fn page_texture(&mut self, ctx: &egui::Context, width: u32) -> Option<TextureId> {
+        let settled = self.window.1.elapsed() >= RESIZE_SETTLE;
+        let stale = self.pages.get(&self.page).map(|p| p.width != width);
+        if stale.is_none() || (stale == Some(true) && settled) {
             let page = self.compiled.document.pages().get(self.page)?;
-            let texture = upload_page(ctx, self.page, render_page(page));
-            self.pages.insert(self.page, (hash128(page), texture));
+            let image = render_page(page, width);
+            let texture = PageTexture::new(ctx, self.page, hash128(page), width, image);
+            self.pages.insert(self.page, texture);
+        } else if stale == Some(true) {
+            ctx.request_repaint_after(RESIZE_SETTLE.saturating_sub(self.window.1.elapsed()));
         }
-        self.pages.get(&self.page).map(|(_, texture)| texture.id())
+        self.pages.get(&self.page).map(|p| p.texture.id())
     }
 
     fn reload(&mut self) {
@@ -334,7 +364,7 @@ impl App {
                 // Keep the pictures of pages the edit did not change.
                 let pages = self.compiled.document.pages();
                 self.pages
-                    .retain(|&i, (hash, _)| pages.get(i).is_some_and(|p| hash128(p) == *hash));
+                    .retain(|&i, t| pages.get(i).is_some_and(|p| hash128(p) == t.hash));
                 self.players.clear();
                 self.page = edited.unwrap_or(self.page).min(self.last_page());
                 self.status = None;
@@ -394,15 +424,18 @@ impl App {
         let avail = ui.available_rect_before_wrap();
         ui.painter().rect_filled(avail, 0.0, Color32::BLACK);
 
-        let Some(page_texture) = self.page_texture(&ctx) else {
-            return;
-        };
+        if avail.size() != self.window.0 {
+            self.window = (avail.size(), Instant::now());
+        }
         let Some((width_pt, height_pt)) = self.compiled.page_size(self.page) else {
             return;
         };
         let page_pt = vec2(width_pt, height_pt);
-        let scale = (avail.width() / page_pt.x).min(avail.height() / page_pt.y);
-        let rect = Rect::from_center_size(avail.center(), page_pt * scale);
+        let (rect, pixels) = page_rect(&ctx, avail, page_pt);
+        let scale = rect.width() / page_pt.x;
+        let Some(page_texture) = self.page_texture(&ctx, pixels) else {
+            return;
+        };
         ui.painter()
             .image(page_texture, rect, FULL_UV, Color32::WHITE);
 
@@ -454,11 +487,36 @@ impl eframe::App for App {
     }
 }
 
+/// Where to draw a page of `page_pt` points so it fills `avail`, and its
+/// width in physical pixels. The rectangle sits on the pixel grid and is a
+/// whole number of pixels, so a page drawn at that width maps one texel to one
+/// screen pixel and stays sharp on high-DPI screens.
+fn page_rect(ctx: &egui::Context, avail: Rect, page_pt: egui::Vec2) -> (Rect, u32) {
+    let (ppp, max_side) = ctx.input(|i| (i.pixels_per_point(), i.max_texture_side));
+    #[expect(clippy::cast_precision_loss, reason = "texture sides are small")]
+    let max_side = max_side as f32;
+    let scale_px = (avail.width() * ppp / page_pt.x)
+        .min(avail.height() * ppp / page_pt.y)
+        .min(max_side / page_pt.x)
+        .min(max_side / page_pt.y);
+    // Typst rounds the pixmap size the same way.
+    let size_px = (page_pt * scale_px).round().max(vec2(1.0, 1.0));
+    let min_px = ((avail.center() * ppp) - size_px / 2.0).round();
+    let rect = Rect::from_min_size(min_px / ppp, size_px / ppp);
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a positive whole number no larger than the texture limit"
+    )]
+    (rect, size_px.x as u32)
+}
+
 /// Compiles the deck and draws its first page, ready to show.
 fn load(input: &Path, root: Option<&Path>) -> Result<(Compiler, Compiled, Option<RenderedPage>)> {
     let mut compiler = Compiler::new(input, root)?;
     let deck = compiler.compile()?;
-    let first = (deck.document.pages().first()).map(|page| (hash128(page), render_page(page)));
+    let first = (deck.document.pages().first())
+        .map(|page| (hash128(page), render_page(page, FIRST_PAGE_PIXELS)));
     Ok((compiler, deck, first))
 }
 
@@ -494,7 +552,12 @@ pub fn run(input: PathBuf, root: Option<PathBuf>, settings: Config) -> Result<()
                 None
             };
             let pages = first
-                .map(|(hash, image)| (0, (hash, upload_page(&cc.egui_ctx, 0, image))))
+                .map(|(hash, image)| {
+                    (
+                        0,
+                        PageTexture::new(&cc.egui_ctx, 0, hash, FIRST_PAGE_PIXELS, image),
+                    )
+                })
                 .into_iter()
                 .collect();
             Ok(Box::new(App {
@@ -502,6 +565,7 @@ pub fn run(input: PathBuf, root: Option<PathBuf>, settings: Config) -> Result<()
                 compiled: deck,
                 page: 0,
                 pages,
+                window: (egui::Vec2::ZERO, Instant::now()),
                 players: HashMap::new(),
                 status: None,
                 watcher,

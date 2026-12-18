@@ -25,8 +25,13 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
    `VirtualPath::join` + `realize` (Typst's rules, `/a.gif` from the root) and
    reads each marker's page position from the introspector.
 3. **Viewer** (`src/viewer.rs`): egui/eframe window. Pages are rendered with
-   `typst-render` at ~2560 px wide and cached as textures. At start-up `run`
-   compiles and renders page 0 on a thread while eframe opens the window and
+   `typst-render` at the size they take on screen in physical pixels
+   (`page_rect`: pixel-aligned, so one texel is one screen pixel; capped at
+   the GPU's texture limit) and cached as textures with that width. After a
+   resize the old texture is shown scaled until the size has been still for
+   `RESIZE_SETTLE`, then the page is drawn again. At start-up `run`
+   compiles and renders page 0 (2560 px wide, as the screen size is not yet
+   known) on a thread while eframe opens the window and
    GPU (the window stays hidden until its first frame, so a compile error still
    exits without one). eframe's own system font scan is off
    (`system_font_fallback: false`). Each GIF has a
