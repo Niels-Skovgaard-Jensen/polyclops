@@ -41,7 +41,8 @@ Present it:
 
 `gif` takes the same `width` and `height` as `image`, and `fit`: `"contain"`
 (the default), `"cover"` or `"stretch"`. Paths work like `image` paths.
-A complete deck is in `examples/demo.typ`.
+A minimal deck is in `examples/demo.typ`. For a real talk, with animated plots
+and an interactive page, see `examples/phased-array/deck.typ`.
 
 Keys: arrows or Space to move, `F` full screen, `R` reload, `Esc` or `Q` quit.
 

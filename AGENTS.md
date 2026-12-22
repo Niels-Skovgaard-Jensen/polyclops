@@ -91,6 +91,9 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
 - `src/assets.rs`: finding project files by URL path, media types; used by both
   `web.rs` and `inline.rs`.
 - `src/config.rs`, `src/prelude.typ`.
+- `examples/phased-array/`: a full talk (`deck.typ`, `array.html`). Its GIFs come
+  from `make_gifs.py` (`uv run make_gifs.py`; keep each under 1 MiB for jj). It is
+  left out of the crate (`exclude` in `Cargo.toml`) for its size.
 - `examples/`: `demo.typ`, `fit.typ`, `html.typ` (with `anim.html`,
   `pulse.html`). `examples/polyclops.typ` is a
   **symlink** to `src/prelude.typ`.

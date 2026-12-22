@@ -9,7 +9,7 @@ repository = "https://github.com/Niels-Skovgaard-Jensen/polyclops"
 readme = "README.md"
 keywords = ["typst", "slides", "presentation", "gif", "slideshow"]
 categories = ["command-line-utilities", "multimedia"]
-exclude = ["AGENTS.md", ".github/"]
+exclude = ["AGENTS.md", ".github/", "examples/phased-array/"]
 
 [dependencies]
 anyhow = "1.0.105"

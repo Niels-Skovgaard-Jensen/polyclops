@@ -1,0 +1,228 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Aim a phased array</title>
+<style>
+  :root { --ink: #efefef; --muted: #9ca3af; --line: #262d38; --blue: #338ced; --orange: #e76624; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0f141c; color: var(--ink);
+    font: clamp(11px, 1.7vw, 34px)/1.35 "Helvetica Neue", Arial, system-ui, sans-serif; }
+  body { display: grid; grid-template: minmax(0, 1fr) auto / 1.5fr 1fr; gap: 0.7em 1.6em; }
+  canvas { display: block; width: 100%; height: 100%; min-height: 0; touch-action: none; }
+  #field { cursor: crosshair; border-radius: 8px; }
+  form { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 1.6em; }
+  label { display: grid; grid-template-columns: 1fr auto; color: var(--muted); }
+  output { color: var(--ink); font-variant-numeric: tabular-nums; }
+  input { grid-column: 1 / -1; width: 100%; margin: 0.3em 0; accent-color: var(--orange); }
+  #note { grid-column: 1 / -1; min-height: 1.35em; }
+</style>
+</head>
+<body>
+<canvas id="field" role="img" aria-label="Waves above the array. Drag to aim the beam."></canvas>
+<canvas id="plot" role="img" aria-label="Strength in each direction, in dB"></canvas>
+<form>
+  <label>Direction <output id="steerOut"></output><input id="steer" type="range" min="-70" max="70" value="25"></label>
+  <label>Elements <output id="countOut"></output><input id="count" type="range" min="1" max="24" value="12"></label>
+  <label>Spacing <output id="spacingOut"></output><input id="spacing" type="range" min="0.2" max="1.2" step="0.01" value="0.5"></label>
+  <div id="note" aria-live="polite"></div>
+</form>
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const field = $('field'), plot = $('plot');
+const TAU = 2 * Math.PI, WIDTH = 24;  // Width of the field in wavelengths.
+const BACKGROUND = [15, 20, 28], BLUE = [51, 140, 237], ORANGE = [231, 102, 36];
+let count, spacing, steer, hover = null;
+
+const rad = (degrees) => degrees * Math.PI / 180;
+const positions = () => Array.from({ length: count }, (_, i) => (i - (count - 1) / 2) * spacing);
+
+// Strength towards `angle` in dB, relative to the beam.
+function strength(angle) {
+  const half = Math.PI * spacing * (Math.sin(angle) - Math.sin(rad(steer)));
+  const below = count * Math.sin(half);
+  const sum = Math.abs(below) < 1e-9 ? 1 : Math.abs(Math.sin(count * half) / below);
+  return 20 * Math.log10(Math.max(sum, 1e-4));
+}
+
+// Directions of other full beams: the path is whole wavelengths longer.
+function otherBeams() {
+  const out = [];
+  if (count < 2) return out;
+  for (let m = -3; m <= 3; m++) {
+    const s = Math.sin(rad(steer)) + m / spacing;
+    if (m !== 0 && Math.abs(s) <= 1) out.push(Math.asin(s) * 180 / Math.PI);
+  }
+  return out;
+}
+
+// --- The waves. For each pixel, the sum over the elements is a complex number
+// that only changes with the settings; a frame is just a turn of its phase.
+const small = document.createElement('canvas');
+let re, im;
+function prepare() {
+  const box = field.getBoundingClientRect();
+  if (!box.width || !box.height) return false;
+  small.width = 300;
+  small.height = Math.max(1, Math.round(300 * box.height / box.width));
+  const n = small.width * small.height, pixel = WIDTH / small.width;
+  re = new Float32Array(n);
+  im = new Float32Array(n);
+  const gain = 1.3 / Math.sqrt(count);
+  for (const p of positions()) {
+    const own = -TAU * p * Math.sin(rad(steer));
+    for (let row = 0, i = 0; row < small.height; row++) {
+      const y = (small.height - row - 0.5) * pixel - 1;
+      for (let column = 0; column < small.width; column++, i++) {
+        if (y < 0) continue;
+        const r = Math.hypot((column + 0.5) * pixel - WIDTH / 2 - p, y);
+        const a = gain / Math.sqrt(r + 0.3), phase = own - TAU * r;
+        re[i] += a * Math.cos(phase);
+        im[i] += a * Math.sin(phase);
+      }
+    }
+  }
+  return true;
+}
+
+function drawField(time) {
+  const box = field.getBoundingClientRect(), scale = devicePixelRatio;
+  field.width = box.width * scale;
+  field.height = box.height * scale;
+  const small2d = small.getContext('2d');
+  const image = small2d.createImageData(small.width, small.height);
+  const c = Math.cos(TAU * time), s = Math.sin(TAU * time);
+  for (let i = 0, j = 0; i < re.length; i++, j += 4) {
+    const v = Math.tanh(re[i] * c - im[i] * s), end = v > 0 ? ORANGE : BLUE, a = Math.abs(v);
+    for (let k = 0; k < 3; k++) image.data[j + k] = BACKGROUND[k] + (end[k] - BACKGROUND[k]) * a;
+    image.data[j + 3] = 255;
+  }
+  small2d.putImageData(image, 0, 0);
+  const g = field.getContext('2d');
+  g.drawImage(small, 0, 0, field.width, field.height);
+  const unit = field.width / WIDTH, base = field.height - unit;
+  // The aim.
+  g.strokeStyle = '#efefef';
+  g.lineWidth = 1.5 * scale;
+  g.setLineDash([6 * scale, 5 * scale]);
+  g.beginPath();
+  g.moveTo(field.width / 2, base);
+  g.lineTo(field.width / 2 + 2 * field.width * Math.sin(rad(steer)), base - 2 * field.width * Math.cos(rad(steer)));
+  g.stroke();
+  g.setLineDash([]);
+  for (const p of positions()) {
+    g.beginPath();
+    g.arc(field.width / 2 + p * unit, base, unit * 0.18, 0, TAU);
+    g.fillStyle = '#efefef';
+    g.fill();
+    g.strokeStyle = '#0f141c';
+    g.lineWidth = 2 * scale;
+    g.stroke();
+  }
+}
+
+// --- The plot.
+const FLOOR = -30;
+let area;
+function drawPlot() {
+  const box = plot.getBoundingClientRect(), scale = devicePixelRatio;
+  plot.width = box.width * scale;
+  plot.height = box.height * scale;
+  const g = plot.getContext('2d');
+  g.scale(scale, scale);
+  const size = Math.max(10, Math.min(30, box.width / 25));
+  g.font = `${size}px "Helvetica Neue", Arial, sans-serif`;
+  area = { left: size * 4, right: box.width - size, top: size * 2, bottom: box.height - size * 3.6 };
+  const x = (a) => area.left + (a + 90) / 180 * (area.right - area.left);
+  const y = (db) => area.top + Math.max(FLOOR, db) / FLOOR * (area.bottom - area.top);
+  g.strokeStyle = '#262d38';
+  g.fillStyle = '#9ca3af';
+  g.textBaseline = 'middle';
+  g.textAlign = 'right';
+  for (let db = 0; db >= FLOOR; db -= 10) {
+    g.beginPath(); g.moveTo(area.left, y(db)); g.lineTo(area.right, y(db)); g.stroke();
+    g.fillText(String(db).replace('-', '−'), area.left - size * 0.5, y(db));
+  }
+  g.textAlign = 'center';
+  for (let a = -90; a <= 90; a += 45) g.fillText(String(a).replace('-', '−'), x(a), area.bottom + size);
+  g.fillText('Direction (°)', (area.left + area.right) / 2, area.bottom + size * 2.7);
+  g.save();
+  g.translate(size * 0.8, (area.top + area.bottom) / 2);
+  g.rotate(-Math.PI / 2);
+  g.fillText('Strength (dB)', 0, 0);
+  g.restore();
+  const curve = new Path2D();
+  for (let a = -90; a <= 90; a += 0.25) curve[a === -90 ? 'moveTo' : 'lineTo'](x(a), y(strength(rad(a))));
+  const wash = new Path2D(curve);
+  wash.lineTo(x(90), area.bottom);
+  wash.lineTo(x(-90), area.bottom);
+  g.fillStyle = 'rgb(51 140 237 / 0.1)';
+  g.fill(wash);
+  g.strokeStyle = '#338ced';
+  g.lineWidth = 2;
+  g.lineJoin = 'round';
+  g.stroke(curve);
+  const dot = (a, db, color) => {
+    g.beginPath(); g.arc(x(a), y(db), 5, 0, TAU);
+    g.fillStyle = color; g.fill();
+    g.strokeStyle = '#0f141c'; g.lineWidth = 2; g.stroke();
+  };
+  for (const a of otherBeams()) dot(a, 0, '#e76624');
+  if (hover !== null) {
+    const db = strength(rad(hover));
+    g.strokeStyle = '#9ca3af';
+    g.lineWidth = 1;
+    g.beginPath(); g.moveTo(x(hover), area.top); g.lineTo(x(hover), area.bottom); g.stroke();
+    dot(hover, db, '#338ced');
+    const text = `${hover.toFixed(0)}°, ${db < FLOOR ? 'below −30' : db.toFixed(1)} dB`.replaceAll('-', '−');
+    const half = g.measureText(text).width / 2;
+    g.fillStyle = '#efefef';
+    g.fillText(text, Math.min(Math.max(x(hover), area.left + half), area.right - half), size * 0.8);
+  }
+}
+
+// --- Controls.
+function update() {
+  count = Number($('count').value);
+  spacing = Number($('spacing').value);
+  steer = Number($('steer').value);
+  $('countOut').value = count;
+  $('spacingOut').value = `${spacing.toFixed(2)} λ`;
+  $('steerOut').value = `${steer}°`.replace('-', '−');
+  const others = otherBeams();
+  $('note').textContent = count === 1 ? 'One element has no beam to aim.'
+    : others.length ? `▲ Unwanted beam at ${others.map((a) => `${a.toFixed(0)}°`.replace('-', '−')).join(' and ')}. Move the elements closer.`
+    : 'One beam. Try a wider spacing.';
+  drawPlot();
+  return prepare();
+}
+let ready = update();
+document.querySelector('form').addEventListener('input', () => { ready = update(); });
+addEventListener('resize', () => { ready = update(); });
+// After a drag, give the arrow keys back to the slides.
+for (const slider of document.querySelectorAll('input')) slider.addEventListener('pointerup', () => slider.blur());
+
+function aim(e) {
+  const box = field.getBoundingClientRect();
+  const up = Math.max(1, box.bottom - box.width / WIDTH - e.clientY);
+  const angle = Math.atan2(e.clientX - box.left - box.width / 2, up) * 180 / Math.PI;
+  $('steer').value = Math.round(angle);
+  ready = update();
+}
+field.addEventListener('pointerdown', (e) => { field.setPointerCapture(e.pointerId); aim(e); });
+field.addEventListener('pointermove', (e) => { if (e.buttons) aim(e); });
+plot.addEventListener('pointermove', (e) => {
+  const a = (e.offsetX - area.left) / (area.right - area.left) * 180 - 90;
+  hover = Math.abs(a) <= 90 ? a : null;
+  drawPlot();
+});
+plot.addEventListener('pointerleave', () => { hover = null; drawPlot(); });
+
+requestAnimationFrame(function frame(ms) {
+  if (ready || (ready = update())) drawField(ms / 1000 * 0.9);
+  requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>
