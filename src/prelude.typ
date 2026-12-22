@@ -26,7 +26,8 @@
       iw: iw / 1pt,
       ih: ih / 1pt,
     )) <polyclops-media>]
-    img
+    // Not `img`: a size in percent would count from this block, so twice.
+    image(path, width: 100%, height: 100%, fit: fit)
   })
 })
 

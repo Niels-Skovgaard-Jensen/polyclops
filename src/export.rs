@@ -198,6 +198,25 @@ mod tests {
     }
 
     #[test]
+    fn a_gif_in_percent_is_as_large_as_in_the_viewer() {
+        let compiled = Compiler::new(Path::new("examples/demo.typ"), None)
+            .expect("opens")
+            .compile()
+            .expect("compiles");
+        let svg = typst_svg::svg(&compiled.document.pages()[1], &SvgOptions::default());
+        let image = &svg[svg.find("<image").expect("image")..];
+        let width = image.split(" width=\"").nth(1).expect("width");
+        let width: f32 = width[..width.find('"').expect("end")]
+            .parse()
+            .expect("number");
+        let shown = compiled.gifs[0].iw;
+        assert!(
+            (width - shown).abs() < 0.1,
+            "{width} but {shown} in the viewer"
+        );
+    }
+
+    #[test]
     fn exports_embeds_as_sandboxed_frames() {
         let export = export("examples/html.typ");
         let page = std::fs::read("examples/anim.html").expect("reads");
