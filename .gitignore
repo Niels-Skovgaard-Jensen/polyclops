@@ -1,3 +1,5 @@
 /target
 /examples/large.gif
 /Screen Recording*.gif
+/local/
+.DS_Store
