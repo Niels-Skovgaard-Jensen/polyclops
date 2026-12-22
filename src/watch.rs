@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,7 @@ const SAVE_SETTLE: Duration = Duration::from_millis(15);
 /// The longest a steady stream of changes can hold back a reload.
 const SAVE_SETTLE_MAX: Duration = Duration::from_millis(200);
 
-/// Watches the files a deck uses on a background thread and wakes the UI
+/// Watches the files a deck uses on a background thread and reports
 /// when one changes.
 ///
 /// It watches the files' folders rather than the files, so a save that
@@ -27,7 +27,6 @@ pub struct Watcher {
     notify: RecommendedWatcher,
     dirs: HashSet<PathBuf>,
     tx: Sender<WatchMsg>,
-    changed: Receiver<()>,
 }
 
 enum WatchMsg {
@@ -36,10 +35,9 @@ enum WatchMsg {
 }
 
 impl Watcher {
-    /// Calls `wake` on the watcher's thread after each change.
-    pub fn start(wake: impl Fn() + Send + 'static, deps: Vec<PathBuf>) -> Result<Self> {
+    /// Calls `changed` on the watcher's thread after each change.
+    pub fn start(changed: impl Fn() + Send + 'static, deps: Vec<PathBuf>) -> Result<Self> {
         let (tx, rx) = mpsc::channel();
-        let (changed_tx, changed) = mpsc::channel();
         let events = tx.clone();
         let notify = notify::recommended_watcher(move |event| {
             let _ = events.send(WatchMsg::Event(event));
@@ -62,10 +60,7 @@ impl Watcher {
                     Ok(WatchMsg::Event(Err(e))) => eprintln!("polyclops: watching: {e}"),
                     Err(RecvTimeoutError::Timeout) => {
                         first = None;
-                        if changed_tx.send(()).is_err() {
-                            return;
-                        }
-                        wake();
+                        changed();
                     }
                     Err(RecvTimeoutError::Disconnected) => return,
                 }
@@ -75,7 +70,6 @@ impl Watcher {
             notify,
             dirs: HashSet::new(),
             tx,
-            changed,
         };
         watcher.watch(deps);
         Ok(watcher)
@@ -99,11 +93,6 @@ impl Watcher {
         self.dirs = dirs;
         // Fails only if the thread has stopped.
         let _ = self.tx.send(WatchMsg::Files(deps));
-    }
-
-    /// True if a file changed since the last call.
-    pub fn changed(&self) -> bool {
-        self.changed.try_iter().count() > 0
     }
 }
 

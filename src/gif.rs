@@ -1,16 +1,16 @@
-//! Makes browsers play GIF files as the viewer does.
+//! Makes browsers play GIF files as slides need: forever, at their own speed.
 
 /// The extension that sets how often a GIF plays; a count of 0 is forever.
 const LOOP_FOREVER: &[u8] = b"\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00";
 
 /// The shortest frame delay, in hundredths of a second. Browsers slow frames
-/// with a shorter one down to a tenth of a second; the viewer does not.
+/// with a shorter one down to a tenth of a second.
 const MIN_DELAY: u16 = 2;
 
 /// Changes a GIF so that it loops forever and its fast frames stay fast. The
 /// pictures are not touched. Data that is not a well-formed GIF is returned
 /// as it is.
-pub fn like_viewer(gif: &[u8]) -> Vec<u8> {
+pub fn for_slides(gif: &[u8]) -> Vec<u8> {
     patch(gif).unwrap_or_else(|| gif.to_vec())
 }
 
@@ -122,7 +122,7 @@ mod tests {
     fn every_gif_loops_forever_with_the_same_pictures() {
         for repeat in [None, Some(Repeat::Finite(3)), Some(Repeat::Infinite)] {
             let old = gif(repeat, 50);
-            let new = like_viewer(&old);
+            let new = for_slides(&old);
             assert_eq!(loops(&new), [LOOP_FOREVER]);
             assert_eq!(frames(&new), frames(&old));
         }
@@ -131,12 +131,12 @@ mod tests {
     #[test]
     fn a_gif_that_already_fits_is_unchanged() {
         let ball = std::fs::read("examples/ball.gif").expect("reads");
-        assert_eq!(like_viewer(&ball), ball);
+        assert_eq!(for_slides(&ball), ball);
     }
 
     #[test]
-    fn fast_frames_get_the_viewers_shortest_delay() {
-        let delays: Vec<_> = frames(&like_viewer(&gif(None, 0)))
+    fn fast_frames_get_the_shortest_delay() {
+        let delays: Vec<_> = frames(&for_slides(&gif(None, 0)))
             .iter()
             .map(|f| f.0)
             .collect();
@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn bad_data_is_left_alone() {
         for bad in [&b""[..], b"GIF89a", b"not a gif at all"] {
-            assert_eq!(like_viewer(bad), bad);
+            assert_eq!(for_slides(bad), bad);
         }
     }
 }

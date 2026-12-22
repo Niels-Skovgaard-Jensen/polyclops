@@ -68,7 +68,7 @@ impl Assets {
             let gif = (mime == "image/gif").then(|| STANDARD.decode(data).ok());
             gif.flatten().map_or_else(
                 || data.to_string(),
-                |gif| STANDARD.encode(gif::like_viewer(&gif)),
+                |gif| STANDARD.encode(gif::for_slides(&gif)),
             )
         })
     }
@@ -141,22 +141,30 @@ mod tests {
     }
 
     #[test]
-    fn a_gif_in_percent_is_as_large_as_in_the_viewer() {
-        let compiled = Compiler::new(Path::new("examples/demo.typ"), None)
-            .expect("opens")
-            .compile()
-            .expect("compiles");
-        let svg = typst_svg::svg(&compiled.document.pages()[1], &SvgOptions::default());
-        let image = &svg[svg.find("<image").expect("image")..];
-        let width = image.split(" width=\"").nth(1).expect("width");
-        let width: f32 = width[..width.find('"').expect("end")]
-            .parse()
-            .expect("number");
-        let shown = compiled.gifs[0].iw;
-        assert!(
-            (width - shown).abs() < 0.1,
-            "{width} but {shown} in the viewer"
-        );
+    fn gifs_have_the_size_they_ask_for() {
+        let size = |deck: &str, page: usize| {
+            let compiled = Compiler::new(Path::new(deck), None)
+                .expect("opens")
+                .compile()
+                .expect("compiles");
+            let (page_width, page_height) = compiled.page_size(page).expect("page");
+            let svg = typst_svg::svg(&compiled.document.pages()[page], &SvgOptions::default());
+            let image = &svg[svg.find("<image").expect("image")..];
+            let number = |name: &str| -> f32 {
+                let value = image.split(&format!(" {name}=\"")).nth(1).expect(name);
+                value[..value.find('"').expect("end")].parse().expect(name)
+            };
+            let (width, height) = (number("width"), number("height"));
+            // The GIF is 320 x 180.
+            assert!((width / height - 16.0 / 9.0).abs() < 0.01);
+            (width, height, page_width, page_height)
+        };
+        // Half the text width; the margins are 1.5 cm (42.52 pt).
+        let (width, _, page, _) = size("examples/demo.typ", 1);
+        assert!((width - (page - 85.04) / 2.0).abs() < 0.1, "{width}");
+        // Half the text height, fitted in a box that is wider than the GIF.
+        let (_, height, _, page) = size("examples/fit.typ", 0);
+        assert!((height - (page - 56.69) / 2.0).abs() < 0.1, "{height}");
     }
 
     #[test]

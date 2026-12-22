@@ -1,5 +1,5 @@
 'use strict';
-// Joins the player to the polyclops window. `live.rs` runs next to this: it
+// Joins the player to the polyclops window. `viewer.rs` runs it: it
 // gets short messages from here and calls `polyclops.update` after a reload.
 const polyclops = (() => {
   // An embed can load this page in a frame, which must not steer the window.

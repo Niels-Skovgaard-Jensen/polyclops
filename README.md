@@ -45,6 +45,11 @@ A minimal deck is in `examples/demo.typ`. For a real talk, with animated plots
 and an interactive page, see `examples/phased-array/deck.typ`.
 
 Keys: arrows or Space to move, `F` full screen, `R` reload, `Esc` or `Q` quit.
+A click goes to the next slide, and web links open in your browser.
+
+The slideshow window works on macOS. It should work on Windows, but is not tested
+there. On Linux there is no window yet: use `--html` (see below) and a browser.
+Conic gradients show thin pale lines on macOS.
 
 ## HTML embeds (experimental)
 
@@ -60,7 +65,8 @@ run, and you can click, drag and type in it.
 The page can load its own scripts, styles and images from the project. Keys
 the page does not use still move the slides. PDF export shows a placeholder,
 or an image given as `poster: "still.png"`. Try `examples/html.typ`.
-macOS and Windows only for now; on Linux the slide shows the placeholder.
+An embed runs in the same page as the slides, so one that hangs also stops the
+slides. On macOS, what it keeps in `localStorage` is lost when polyclops closes.
 
 ## Export to HTML
 
@@ -76,18 +82,6 @@ What a script loads while it runs (`fetch("data.json")`, `import "./b.js"`) is
 not, and embeds cannot use `localStorage`. polyclops warns about files it had
 to leave out. Slide text cannot be selected, and links between slides do not
 work.
-
-## Web view window (experimental)
-
-    polyclops deck.typ --web
-
-This shows the slides in a window that is one web view, with the same player as
-the HTML export. Slides are vector graphics, web links open in your browser and
-a click goes to the next slide. The other flags and the keys are the same.
-macOS and Windows only for now, and not yet tested on Windows. On macOS, data an
-embed keeps in `localStorage` is lost when polyclops closes, and conic gradients
-show thin pale lines (also in HTML exports opened in Safari). An embed runs in the
-same page as the slides, so one that hangs also stops the slides.
 
 ## More
 
@@ -106,7 +100,7 @@ it, since it adds `gif` to the deck itself.
 
     sudo apt install build-essential pkg-config libssl-dev libfontconfig1-dev
 
-The window needs X11 or Wayland and a Vulkan or OpenGL driver.
+This builds the exports (`--html`, `--pdf`); there is no window on Linux yet.
 
 ## License
 

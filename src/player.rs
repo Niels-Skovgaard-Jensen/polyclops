@@ -1,5 +1,5 @@
 //! The HTML page that shows slides: `player.html` with the slides filled in.
-//! Shared by the HTML export and the webview window.
+//! Shared by the HTML export and the slideshow window.
 
 use std::fmt::Write as _;
 
@@ -11,13 +11,13 @@ const PLAYER: &str = include_str!("player.html");
 const IMAGE_DATA: &str = "xlink:href=\"data:";
 
 /// Fills in the player. `slides` holds one [`template`] for each slide,
-/// `assets` the files they share and `live` a script for the window, if any.
-pub fn page(title: &str, slides: &str, assets: &str, live: &str) -> String {
+/// `assets` the files they share and `script` more for the page to run, if any.
+pub fn page(title: &str, slides: &str, assets: &str, script: &str) -> String {
     fill_in(&[
         ("{{title}}", &escape(title)),
         ("{{slides}}", slides),
         ("{{assets}}", assets),
-        ("{{live}}", live),
+        ("{{script}}", script),
     ])
 }
 

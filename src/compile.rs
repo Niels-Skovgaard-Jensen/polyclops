@@ -1,4 +1,4 @@
-//! Compiling a Typst file and extracting the media placeholders.
+//! Compiling a Typst file and finding its HTML embeds.
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -26,7 +26,7 @@ const PRELUDE_NAME: &str = "__polyclops.typ";
 /// Prepended to the user's file, on the same line so line numbers stay intact.
 const IMPORT: &str = "#import \"__polyclops.typ\": gif, html-embed;";
 
-/// A GIF or HTML embed placed on a page. Coordinates are in typographic points.
+/// An HTML embed placed on a page. Coordinates are in typographic points.
 #[derive(Debug, Clone)]
 pub struct Placement {
     /// Zero-based page index.
@@ -37,18 +37,13 @@ pub struct Placement {
     pub y: f32,
     pub w: f32,
     pub h: f32,
-    /// The picture inside the box: offset from its corner, and size. It can be
-    /// smaller than the box (`contain`) or larger (`cover`, clipped to it).
-    pub dx: f32,
-    pub dy: f32,
-    pub iw: f32,
-    pub ih: f32,
 }
 
+// Linux has no slideshow window yet, and only that needs all of this.
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 pub struct Compiled {
     pub document: PagedDocument,
-    pub gifs: Vec<Placement>,
-    /// HTML pages to show in live webviews (`html-embed`).
+    /// HTML pages to show live (`html-embed`).
     pub html: Vec<Placement>,
     /// The project root; the viewer serves HTML embeds' files from inside it.
     pub root: PathBuf,
@@ -67,6 +62,7 @@ impl Compiled {
     ///
     /// Typst can only map text that is drawn back to a page, so this looks
     /// outward from the edit for the closest such text.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub fn page_of_edit(&self, old: &Self) -> Option<usize> {
         let after = self.source.text();
         let (at, _) = old.source.lines().replacement_range(after)?;
@@ -244,7 +240,7 @@ impl Compiler {
         })
     }
 
-    /// Reads the deck from disk, compiles it and finds all GIF placeholders.
+    /// Reads the deck from disk, compiles it and finds all HTML embeds.
     pub fn compile(&mut self) -> Result<Compiled> {
         let input = &self.world.input;
         let text = std::fs::read_to_string(input)
@@ -276,12 +272,10 @@ impl Compiler {
         };
         // Typst's own rules: `/a.gif` is from the root, `a.gif` from the deck.
         let resolve = |path: &str| world.deck_dir.join(path).ok()?.realize(&world.root).ok();
-        let gifs = find_media(&document, "gif", resolve);
-        let html = find_media(&document, "html", resolve);
+        let html = find_embeds(&document, resolve);
         let deps = world.dependencies();
         Ok(Compiled {
             document,
-            gifs,
             html,
             root: world.root.clone(),
             deps,
@@ -290,10 +284,9 @@ impl Compiler {
     }
 }
 
-/// All markers of one `kind` (`"gif"` or `"html"`) in the document.
-fn find_media(
+/// All `html-embed` markers in the document.
+fn find_embeds(
     document: &PagedDocument,
-    kind: &str,
     resolve: impl Fn(&str) -> Option<PathBuf>,
 ) -> Vec<Placement> {
     let Some(label) = Label::new(PicoStr::intern("polyclops-media")) else {
@@ -303,14 +296,14 @@ fn find_media(
     introspector
         .query(&Selector::Label(label))
         .iter()
-        .filter_map(|elem| placement(elem, kind, introspector, &resolve))
+        .filter_map(|elem| placement(elem, introspector, &resolve))
         .collect()
 }
 
-/// Reads one marker of `kind`: the metadata the prelude emits plus its position.
+/// Reads one marker: the metadata the prelude emits plus its position. Copies
+/// of the prelude from older versions also mark GIFs, which need nothing.
 fn placement(
     elem: &Content,
-    kind: &str,
     introspector: &PagedIntrospector,
     resolve: impl Fn(&str) -> Option<PathBuf>,
 ) -> Option<Placement> {
@@ -318,13 +311,13 @@ fn placement(
     let Value::Dict(dict) = &meta.value else {
         return None;
     };
-    let Ok(Value::Str(marker_kind)) = dict.get("kind") else {
+    let Ok(Value::Str(kind)) = dict.get("kind") else {
         return None;
     };
     let Ok(Value::Str(path)) = dict.get("path") else {
         return None;
     };
-    if marker_kind.as_str() != kind {
+    if kind.as_str() != "html" {
         return None;
     }
     let num = |key: &str| -> Option<f32> {
@@ -339,10 +332,6 @@ fn placement(
         y: to_f32(pos.point.y.to_pt()),
         w: num("w")?,
         h: num("h")?,
-        dx: num("dx")?,
-        dy: num("dy")?,
-        iw: num("iw")?,
-        ih: num("ih")?,
     })
 }
 
@@ -383,8 +372,7 @@ mod tests {
             .compile()
             .expect("compiles");
         let gif = root.canonicalize().expect("exists").join("ball.gif");
-        let paths: Vec<_> = compiled.gifs.iter().map(|g| &g.path).collect();
-        assert_eq!(paths, [&gif, &gif]);
+        assert!(compiled.deps.contains(&gif), "{:?}", compiled.deps);
         // A root that does not contain the deck is an error.
         std::fs::create_dir_all(root.join("other")).expect("temp dir");
         let outside = Compiler::new(&deck, Some(&root.join("other")));
@@ -428,7 +416,6 @@ mod tests {
         let second = &compiled.html[1];
         assert!((second.w / first.w - 0.6).abs() < 0.01, "{second:?}");
         assert!(compiled.deps.iter().any(|p| p.ends_with("anim.html")));
-        assert!(compiled.gifs.is_empty());
     }
 
     #[test]
@@ -440,34 +427,5 @@ mod tests {
             "{:?}",
             compiled.deps
         );
-    }
-
-    #[test]
-    fn contained_gif_keeps_its_aspect_ratio() {
-        let compiled = compiler("examples/fit.typ").compile().expect("compiles");
-        let g = &compiled.gifs[0];
-        // The box is wide and short, the 320x180 GIF is letterboxed inside it.
-        assert!(g.w / g.h > 2.0, "{g:?}");
-        assert!((g.iw / g.ih - 320.0 / 180.0).abs() < 0.01, "{g:?}");
-        assert!(
-            g.ih <= g.h + 0.01 && g.dx > 1.0 && g.dy.abs() < 0.01,
-            "{g:?}"
-        );
-    }
-
-    #[test]
-    fn finds_centered_gif_on_page_two() {
-        let compiled = compiler("examples/demo.typ").compile().expect("compiles");
-        assert_eq!(compiled.gifs.len(), 1);
-        let g = &compiled.gifs[0];
-        assert_eq!(g.page, 1);
-        let page_w = to_f32(compiled.document.pages()[1].frame.width().to_pt());
-        // 50% of the text width, 16:9 GIF is 320x180 so height = width * 9/16.
-        assert!((g.h / g.w - 180.0 / 320.0).abs() < 0.01, "{g:?}");
-        assert!(
-            (g.x + g.w / 2.0 - page_w / 2.0).abs() < 1.0,
-            "{g:?} page {page_w}"
-        );
-        assert!(g.y > 50.0 && g.y < 400.0, "{g:?}");
     }
 }
