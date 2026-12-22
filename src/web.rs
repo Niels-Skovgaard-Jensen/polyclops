@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use eframe::egui;
 
 pub use imp::Embeds;
+#[cfg(not(target_os = "linux"))]
+pub use imp::{serve, url};
 
 /// One `html-embed` on the current slide: its file and where it is on screen.
 #[cfg_attr(target_os = "linux", allow(dead_code))]
@@ -17,13 +19,16 @@ pub struct Shown {
 #[cfg(not(target_os = "linux"))]
 mod imp {
     use std::borrow::Cow;
-    use std::path::{Path, PathBuf};
+    use std::path::{Component, Path, PathBuf};
     use std::sync::mpsc::{self, Receiver, Sender};
 
     use eframe::egui;
-    use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+    use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
     use wry::dpi::{LogicalPosition, LogicalSize};
-    use wry::http::{Request, Response, StatusCode, header::CONTENT_TYPE};
+    use wry::http::{
+        Request, Response, StatusCode,
+        header::{CACHE_CONTROL, CONTENT_TYPE},
+    };
     use wry::{Rect, WebView, WebViewBuilder};
 
     use super::Shown;
@@ -148,7 +153,7 @@ mod imp {
                 .with_custom_protocol(SCHEME.to_string(), move |_, request| {
                     serve(&root, request.uri().path())
                 })
-                .with_url(url(relative))
+                .with_url(url(SCHEME, relative))
                 .build_as_child(window)
         }
     }
@@ -169,25 +174,29 @@ mod imp {
         }
     }
 
-    /// The URL of a file in the project, given relative to the root.
-    fn url(relative: &Path) -> String {
+    /// The URL under `scheme` of a file in the project, given relative to the
+    /// root. An empty path gives the start of all these URLs.
+    pub fn url(scheme: &str, relative: &Path) -> String {
         let path = relative.to_string_lossy().replace('\\', "/");
         let path = utf8_percent_encode(&path, PATH);
         if cfg!(windows) {
-            format!("http://{SCHEME}.localhost/{path}")
+            format!("http://{scheme}.localhost/{path}")
         } else {
-            format!("{SCHEME}://localhost/{path}")
+            format!("{scheme}://localhost/{path}")
         }
     }
 
     /// Answers a request for `path` with the file from the project root, or
     /// 404 if it is missing or outside the root.
-    fn serve(root: &Path, path: &str) -> Response<Cow<'static, [u8]>> {
-        let found = assets::find(root, root, path)
+    pub fn serve(root: &Path, path: &str) -> Response<Cow<'static, [u8]>> {
+        let found = (is_inside(path).then(|| assets::find(root, root, path)))
+            .flatten()
             .and_then(|file| Some((std::fs::read(&file).ok()?, file)));
         let response = match found {
             Some((bytes, file)) => Response::builder()
                 .header(CONTENT_TYPE, assets::mime(&file))
+                // A reload must show an edited file, not a kept copy.
+                .header(CACHE_CONTROL, "no-store")
                 .body(Cow::Owned(bytes)),
             None => Response::builder()
                 .status(StatusCode::NOT_FOUND)
@@ -196,10 +205,18 @@ mod imp {
         response.unwrap_or_else(|_| Response::new(Cow::Borrowed(&[][..])))
     }
 
+    /// Whether a URL path only goes down from the root. `assets::find` checks
+    /// the file it finds as well, but on Windows looking for a path such as
+    /// `\\server\share` would already contact that server.
+    fn is_inside(path: &str) -> bool {
+        let path = percent_decode_str(path.trim_start_matches('/')).decode_utf8_lossy();
+        Path::new(path.as_ref())
+            .components()
+            .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+    }
+
     #[cfg(test)]
     mod tests {
-        use percent_encoding::percent_decode_str;
-
         use super::*;
 
         #[test]
@@ -213,15 +230,18 @@ mod imp {
                 serve(&root, "/examples/missing.html").status(),
                 StatusCode::NOT_FOUND
             );
-            assert_eq!(
-                serve(&root, "/../../etc/hosts").status(),
-                StatusCode::NOT_FOUND
-            );
+            for path in [
+                "/../../etc/hosts",
+                "/%2Fetc/hosts",
+                "/%2e%2e/%2e%2e/etc/hosts",
+            ] {
+                assert_eq!(serve(&root, path).status(), StatusCode::NOT_FOUND);
+            }
         }
 
         #[test]
         fn urls_round_trip_odd_names() {
-            let url = url(Path::new("my slides/anim #1.html"));
+            let url = url(SCHEME, Path::new("my slides/anim #1.html"));
             assert!(url.ends_with("/my%20slides/anim%20%231.html"), "{url}");
             let path = url.split("localhost").nth(1).unwrap_or_default();
             let back = percent_decode_str(path).decode_utf8_lossy();

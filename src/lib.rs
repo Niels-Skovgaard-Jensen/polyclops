@@ -6,6 +6,8 @@ mod config;
 mod export;
 mod gif;
 mod inline;
+#[cfg(not(target_os = "linux"))]
+mod live;
 mod player;
 mod viewer;
 mod watch;
@@ -50,6 +52,9 @@ struct Cli {
     /// Start in a window (same as --fullscreen=false). Press F to toggle.
     #[arg(short, long, conflicts_with = "fullscreen")]
     windowed: bool,
+    /// Show the slides in a web view instead (experimental, not on Linux).
+    #[arg(long)]
+    web: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -179,5 +184,18 @@ pub fn run() -> Result<()> {
         }
         return Ok(());
     }
+    if cli.web {
+        return present_in_web_view(input, cli.root, settings);
+    }
     viewer::run(input, cli.root, settings)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn present_in_web_view(input: PathBuf, root: Option<PathBuf>, settings: Config) -> Result<()> {
+    live::run(input, root, settings)
+}
+
+#[cfg(target_os = "linux")]
+fn present_in_web_view(_: PathBuf, _: Option<PathBuf>, _: Config) -> Result<()> {
+    bail!("--web does not work on Linux yet; try --html and a browser");
 }

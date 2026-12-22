@@ -15,7 +15,9 @@
     width: min(100vw, 100vh * var(--ratio, 1.7778)); aspect-ratio: var(--ratio, 1.7778);
   }
   #stage > svg { display: block; width: 100%; height: 100%; }
-  #stage > iframe { position: absolute; border: 0; background: #fff; }
+  #stage > iframe { position: absolute; border: 0; }
+  /* Not before: it would flash white over the poster. */
+  #stage > iframe.loaded { background: #fff; }
   #bar {
     position: fixed; right: 12px; bottom: 12px; display: flex; align-items: center;
     padding: 2px; border-radius: 8px; background: rgb(20 20 20 / 0.75); color: #fff;
@@ -53,6 +55,7 @@ const player = (() => {
   const urls = new Map();
   let current = -1;
   let shown = null;
+  let restarts = 0;
 
   function bytes(id) {
     const text = atob($('asset-' + id).textContent);
@@ -106,6 +109,16 @@ const player = (() => {
     const slide = document.importNode(template.content, true);
     for (const image of slide.querySelectorAll('image[data-asset]')) {
       image.setAttribute('href', url(image.dataset.asset));
+    }
+    // An image with the same URL goes on where it was, so a restart needs a new one.
+    if (restarts) {
+      for (const image of slide.querySelectorAll('image:not([data-asset])')) {
+        const from = image.getAttribute('xlink:href');
+        if (from?.startsWith('/')) image.setAttribute('href', from + '?' + restarts);
+      }
+    }
+    for (const frame of slide.querySelectorAll('iframe')) {
+      frame.onload = () => frame.classList.add('loaded');
     }
     for (const frame of slide.querySelectorAll('iframe[data-asset]')) {
       frame.srcdoc = new TextDecoder().decode(bytes(frame.dataset.asset)) + forwardKeys;
@@ -189,7 +202,10 @@ const player = (() => {
     // is left alone, so its GIFs and embeds go on, unless `again` is set.
     replace(templates, index, again) {
       slides = templates;
-      if (again) shown = null;
+      if (again) {
+        shown = null;
+        restarts++;
+      }
       show(index ?? current);
     },
   };

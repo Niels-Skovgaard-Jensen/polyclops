@@ -38,7 +38,7 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
    `Player`: a background thread decodes frames one at a time (loops forever)
    and sends them over a small bounded channel, so memory stays constant even
    for huge GIFs. The UI keeps one texture per GIF and swaps the picture.
-4. **Watch** (`--watch`): `Watcher` uses `notify` directly. It watches the
+4. **Watch** (`--watch`): `Watcher` (`src/watch.rs`) uses `notify` directly. It watches the
    *folders* of the deck and every project file the compile read
    (`Compiled::deps`), so saves that replace a file (temp file + rename) are
    seen, and a thread filters events to those files. After a change it waits
@@ -67,8 +67,9 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
    slide shows the placeholder. Only the HTML file itself is watched, not the
    scripts or styles it loads.
 7. **HTML export** (`--html`, `src/export.rs`): one self-contained file. Each
-   page is a `typst_svg::svg` in a `<template>`; the player (`src/export.html`)
-   puts only the current one in the page. `typst-svg` embeds the *original*
+   page is a `typst_svg::svg` in a `<template>`; the player (`src/player.html`)
+   puts only the current one in the page. `src/player.rs` fills the player in; the
+   `--web` window uses it too. `typst-svg` embeds the *original*
    bytes of images, so GIFs play and the `gif` markers are not needed.
    `share_images` moves the base64 out of the SVGs so each file is stored once.
    `src/gif.rs` makes GIFs loop forever and keeps short delays, as the viewer
@@ -77,6 +78,20 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
    (`lol_html` for HTML, a small scanner for CSS) and collects warnings. Keys
    an embed does not use come back by `postMessage`.
 
+8. **Web view window** (`--web`, experimental, `src/live.rs`): a second viewer to
+   compare with the egui one; keep one of the two in the end. A `tao` window
+   with one `wry` web view that shows `player.html` plus `src/live.js`. A worker
+   thread owns the `Compiler` and the `Watcher` and turns pages into SVG
+   (`Deck`); unchanged slides are kept, found by `hash128` of the page. The main
+   thread gets everything as an `Event` (compiles, page requests, messages from
+   the player), so there are no locks. After a reload it calls
+   `polyclops.update` with the keys of all slides and the HTML of new ones; a
+   slide with the same key is not touched, so its GIFs and embeds play on.
+   The player and images come from memory under `polyclops://`. Embeds are
+   iframes under `polyclops-embed://` (files of the project), so they have a
+   normal origin but cannot reach the player.
+   Not on Linux yet: `tao` and `wry` need GTK and WebKitGTK there.
+
 ## Layout
 
 - `src/lib.rs`: CLI (clap), `init`, `config`, `--pdf`, merging config + flags;
@@ -84,10 +99,12 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
 - `src/main.rs` (`polyclops`) and `src/bin/po.rs` (`po`, a short alias): both
   only call `polyclops::run()`. `cargo install` installs both.
 - `src/compile.rs`: world, compiler, GIF markers, edit-to-page mapping, tests.
-- `src/viewer.rs`: window, key handling, GIF players, cursor hiding, watcher.
+- `src/viewer.rs`: window, key handling, GIF players, cursor hiding.
 - `src/web.rs`: HTML embed webviews (non-Linux) and the Linux stub.
-- `src/export.rs`, `src/export.html` (player), `src/inline.rs`, `src/gif.rs`:
-  HTML export.
+- `src/export.rs`, `src/inline.rs`, `src/gif.rs`: HTML export.
+- `src/player.rs`, `src/player.html`: the player, for the export and `--web`.
+- `src/live.rs`, `src/live.js`: the `--web` window.
+- `src/watch.rs`: file watcher, used by both windows.
 - `src/assets.rs`: finding project files by URL path, media types; used by both
   `web.rs` and `inline.rs`.
 - `src/config.rs`, `src/prelude.typ`.
@@ -103,6 +120,15 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
 - **Checking the HTML export:** `firefox --headless --screenshot` always shows a
   GIF's first frame, even in a plain `<img>`. Use WebDriver BiDi screenshots.
   Keep the player's keys in sync with `handle_keys` in `viewer.rs`.
+- **`--web` on macOS:** every frame can post IPC messages, not only the player,
+  so `is_player` checks the sender's URL. `tao` takes the keyboard when it leaves
+  full screen, so each resize gives it back to the web view. The window gets no
+  key events; keys are handled in JS, also Cmd+Q and Cmd+W, as there is no menu.
+  `requestAnimationFrame` does not run while the window is hidden, so `ready`
+  must not wait for it.
+- **Never hide a slide with `display: none` or `visibility: hidden`** next to
+  another one: Typst's SVGs share ids, and WebKit then drops gradients and clips
+  of the visible slide. Keep slides in `<template>`.
 - **typst 0.15 API differs from older docs.** Fonts, files and packages come
   from `typst-kit` (`FontStore`, `FileStore`, `SystemFiles`); `FileId` is built
   from `RootedPath`; `PagedDocument` lives in `typst_layout`. Read the crate

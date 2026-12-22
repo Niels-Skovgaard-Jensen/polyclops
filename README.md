@@ -77,6 +77,18 @@ not, and embeds cannot use `localStorage`. polyclops warns about files it had
 to leave out. Slide text cannot be selected, and links between slides do not
 work.
 
+## Web view window (experimental)
+
+    polyclops deck.typ --web
+
+This shows the slides in a window that is one web view, with the same player as
+the HTML export. Slides are vector graphics, web links open in your browser and
+a click goes to the next slide. The other flags and the keys are the same.
+macOS and Windows only for now, and not yet tested on Windows. On macOS, data an
+embed keeps in `localStorage` is lost when polyclops closes, and conic gradients
+show thin pale lines (also in HTML exports opened in Safari). An embed runs in the
+same page as the slides, so one that hangs also stops the slides.
+
 ## More
 
     polyclops deck.typ --watch           # reload on save, jump to the edited slide
