@@ -1,4 +1,4 @@
-//! Makes browsers play GIF files as slides need: forever, at their own speed.
+//! Makes GIF files play as slides need: forever, at their own speed.
 
 /// The extension that sets how often a GIF plays; a count of 0 is forever.
 const LOOP_FOREVER: &[u8] = b"\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00";
@@ -52,6 +52,25 @@ fn patch(gif: &[u8]) -> Option<Vec<u8>> {
         out.splice(blocks..blocks, LOOP_FOREVER.iter().copied());
     }
     Some(out)
+}
+
+/// Whether a GIF has more than one picture.
+pub fn moves(gif: &[u8]) -> bool {
+    let start = gif.get(10).map(|flags| 13 + color_table_len(*flags));
+    let mut at = start.unwrap_or(gif.len());
+    let mut pictures = 0;
+    while let Some(&kind) = gif.get(at) {
+        at = match kind {
+            0x21 => skip_sub_blocks(gif, at + 2),
+            0x2C => {
+                pictures += 1;
+                let table = gif.get(at + 9).map_or(0, |flags| color_table_len(*flags));
+                skip_sub_blocks(gif, at + 10 + table + 1)
+            }
+            _ => break,
+        };
+    }
+    pictures > 1
 }
 
 /// Size in bytes of the color table that a packed flags byte announces.

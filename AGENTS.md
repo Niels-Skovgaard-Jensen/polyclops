@@ -4,7 +4,7 @@ A Rust CLI that presents a Typst file as a slideshow in which GIFs play. PDFs
 cannot hold playing GIFs, so polyclops compiles the deck with the `typst`
 crates, turns pages into SVG and shows them in a web view.
 
-    polyclops deck.typ [--watch] [--windowed] [--root DIR] [--pdf out.pdf] [--html out.html]
+    polyclops deck.typ [--watch] [--windowed] [--root DIR] [--pdf out.pdf] [--html out.html] [--pptx out.pptx]
     polyclops init [DIR]       # write polyclops.typ so editors resolve `gif`
     polyclops config [--path]  # open (or locate) ~/.config/polyclops/config.toml
 
@@ -14,7 +14,7 @@ crates, turns pages into SVG and shows them in a web view.
    with a default width; the browser plays the file, PDF export shows the first
    frame. `html-embed(path, width, height, poster)` draws a placeholder and
    emits a `metadata` dictionary labelled `<polyclops-media>`: `kind: "html"`,
-   `path` and the box (`w`, `h`) in pt. It `read`s the file so `--watch` sees
+   `path`, the box (`w`, `h`) in pt and if there is a `poster`. It `read`s the file so `--watch` sees
    edits. Older versions also marked GIFs (`kind: "gif"`); copies of that prelude
    next to decks still work, and those markers are ignored.
 2. **Compile** (`src/compile.rs`): `Compiler` owns one `PolyWorld` (a custom
@@ -70,6 +70,16 @@ crates, turns pages into SVG and shows them in a web view.
    (`lol_html` for HTML, a small scanner for CSS) and collects warnings. Keys
    an embed does not use come back by `postMessage`.
 
+8. **PowerPoint export** (`--pptx`, `src/pptx.rs`): view only. Each page is drawn
+   with `typst-render` (3840 px on the longer side) without its moving GIFs, which
+   `Found` looks up in the page's frames with their place, turn and crop. The page
+   is split into layers at each GIF (`Split`); a layer that does not touch the
+   GIFs below it is merged into the picture under them, so most slides are one
+   PNG plus GIFs. GIFs go through `gif::for_slides`. A skewed GIF stays a still
+   (with a warning), and rounded corners of a GIF become square. The fixed XML
+   parts are in `src/pptx/`. After changes, open a file in PowerPoint itself: it
+   is stricter than other programs and offers to "repair" files it dislikes.
+
 ## Layout
 
 - `src/lib.rs`: CLI (clap), `init`, `config`, `--pdf`, merging config + flags;
@@ -79,10 +89,11 @@ crates, turns pages into SVG and shows them in a web view.
 - `src/compile.rs`: world, compiler, embed markers, edit-to-page mapping, tests.
 - `src/viewer.rs`, `src/viewer.js`: the slideshow window.
 - `src/export.rs`, `src/inline.rs`, `src/gif.rs`: HTML export.
+- `src/pptx.rs`, `src/pptx/`: PowerPoint export.
 - `src/player.rs`, `src/player.html`: the player, for the window and the export.
 - `src/watch.rs`: file watcher.
-- `src/assets.rs`: finding project files by URL path, media types; used by both
-  `viewer.rs` and `inline.rs`.
+- `src/assets.rs`: finding project files by URL path, media types, which links
+  may be opened; used by the viewer and the exports.
 - `src/config.rs`, `src/prelude.typ`.
 - `examples/phased-array/`: a full talk (`deck.typ`, `array.html`). Its GIFs come
   from `make_gifs.py` (`uv run make_gifs.py`; keep each under 1 MiB for jj). It is

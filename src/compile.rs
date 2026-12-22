@@ -37,6 +37,9 @@ pub struct Placement {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// Whether a picture stands in for it where it cannot run. `None` if the
+    /// deck has a copy of the prelude from before this was recorded.
+    pub poster: Option<bool>,
 }
 
 // Linux has no slideshow window yet, and only that needs all of this.
@@ -332,6 +335,10 @@ fn placement(
         y: to_f32(pos.point.y.to_pt()),
         w: num("w")?,
         h: num("h")?,
+        poster: match dict.get("poster") {
+            Ok(Value::Bool(poster)) => Some(*poster),
+            _ => None,
+        },
     })
 }
 

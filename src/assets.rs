@@ -1,5 +1,5 @@
-//! Files that `html-embed` pages load from the project. Shared by the viewer,
-//! which serves them, and the HTML export, which inlines them.
+//! Files that `html-embed` pages load from the project, and links in slides.
+//! Shared by the viewer and the exports.
 
 use std::path::{Path, PathBuf};
 
@@ -43,5 +43,27 @@ pub fn mime(file: &Path) -> &'static str {
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         _ => "application/octet-stream",
+    }
+}
+
+/// Whether a link may be opened: a web or mail address, not a script or file.
+pub fn is_web_link(url: &str) -> bool {
+    url.split_once(':').is_some_and(|(scheme, _)| {
+        ["http", "https", "mailto"]
+            .iter()
+            .any(|known| scheme.eq_ignore_ascii_case(known))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn opens_web_and_mail_links_only() {
+        assert!(is_web_link("https://typst.app") && is_web_link("MAILTO:a@example.com"));
+        for url in ["javascript:alert(1)", "file:///etc/hosts", "", "#3"] {
+            assert!(!is_web_link(url), "{url}");
+        }
     }
 }

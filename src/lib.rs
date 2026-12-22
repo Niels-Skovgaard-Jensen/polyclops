@@ -7,6 +7,7 @@ mod export;
 mod gif;
 mod inline;
 mod player;
+mod pptx;
 #[cfg(not(target_os = "linux"))]
 mod viewer;
 #[cfg(not(target_os = "linux"))]
@@ -39,6 +40,10 @@ struct Cli {
     /// included) and exit.
     #[arg(long, value_name = "FILE")]
     html: Option<PathBuf>,
+    /// Also write a `PowerPoint` file with each slide as a picture (GIFs play, HTML
+    /// embeds do not) and exit.
+    #[arg(long, value_name = "FILE")]
+    pptx: Option<PathBuf>,
     /// Reload when the deck or any file it uses changes [config: watch].
     #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
     watch: Option<bool>,
@@ -135,10 +140,22 @@ fn write_pdf(compiled: &Compiled, out: &Path) -> Result<()> {
 fn write_html(compiled: &Compiled, input: &Path, out: &Path) -> Result<()> {
     let name = input.file_stem().unwrap_or_default().to_string_lossy();
     let export = export::html(compiled, &name)?;
-    for warning in &export.warnings {
+    warn(&export.warnings);
+    std::fs::write(out, export.html).with_context(|| format!("writing {}", out.display()))
+}
+
+/// Writes the deck as a `PowerPoint` file and says what will not work in it.
+fn write_pptx(compiled: &Compiled, input: &Path, out: &Path) -> Result<()> {
+    let name = input.file_stem().unwrap_or_default().to_string_lossy();
+    let export = pptx::pptx(compiled, &name)?;
+    warn(&export.warnings);
+    std::fs::write(out, export.pptx).with_context(|| format!("writing {}", out.display()))
+}
+
+fn warn(warnings: &[String]) {
+    for warning in warnings {
         eprintln!("polyclops: warning: {warning}");
     }
-    std::fs::write(out, export.html).with_context(|| format!("writing {}", out.display()))
 }
 
 /// Runs the command line. Both binaries, `polyclops` and its short alias `po`,
@@ -170,13 +187,16 @@ pub fn run() -> Result<()> {
         watch: cli.watch.unwrap_or(config.watch),
         follow_edits: cli.follow_edits.unwrap_or(config.follow_edits),
     };
-    if cli.pdf.is_some() || cli.html.is_some() {
+    if cli.pdf.is_some() || cli.html.is_some() || cli.pptx.is_some() {
         let compiled = Compiler::new(&input, cli.root.as_deref())?.compile()?;
         if let Some(out) = cli.pdf {
             write_pdf(&compiled, &out)?;
         }
         if let Some(out) = cli.html {
             write_html(&compiled, &input, &out)?;
+        }
+        if let Some(out) = cli.pptx {
+            write_pptx(&compiled, &input, &out)?;
         }
         return Ok(());
     }

@@ -579,20 +579,12 @@ fn is_player(from: &Uri) -> bool {
 /// Opens a link in the system's browser. Decks can hold any URL, so others
 /// than web and mail addresses are ignored.
 fn open_link(url: &str) {
-    if !is_web_link(url) {
+    if !assets::is_web_link(url) {
         return;
     }
     if let Err(e) = webbrowser::open(url) {
         eprintln!("polyclops: cannot open {url}: {e}");
     }
-}
-
-fn is_web_link(url: &str) -> bool {
-    url.split_once(':').is_some_and(|(scheme, _)| {
-        ["http", "https", "mailto"]
-            .iter()
-            .any(|known| scheme.eq_ignore_ascii_case(known))
-    })
 }
 
 /// Opens the presentation window.
@@ -707,14 +699,6 @@ mod tests {
         assert!(!from(&url(PLAYER, Path::new("other"))));
         assert!(!from("about:srcdoc"));
         assert!(!from("https://example.com/"));
-    }
-
-    #[test]
-    fn opens_web_and_mail_links_only() {
-        assert!(is_web_link("https://typst.app") && is_web_link("MAILTO:a@example.com"));
-        for url in ["javascript:alert(1)", "file:///etc/hosts", "", "#3"] {
-            assert!(!is_web_link(url), "{url}");
-        }
     }
 
     #[test]

@@ -25,6 +25,7 @@
       path: path,
       w: m.width / 1pt,
       h: m.height / 1pt,
+      poster: poster != none,
     )) <polyclops-media>]
     if poster != none {
       image(poster, width: 100%, height: 100%, fit: "contain")

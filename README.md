@@ -83,12 +83,25 @@ not, and embeds cannot use `localStorage`. polyclops warns about files it had
 to leave out. Slide text cannot be selected, and links between slides do not
 work.
 
+## Export to PowerPoint
+
+    polyclops deck.typ --pptx deck.pptx
+
+For when a conference asks for a PowerPoint file. It looks like your deck, but
+cannot be edited: each slide is a picture, with the GIFs on top as real GIFs that
+play. Fonts do not need to be installed, and web links work.
+
+HTML embeds cannot run in PowerPoint. Give them a `poster`, which the slide then
+shows; polyclops warns about each embed. All slides get the size of the first
+page, and a page of another shape gets black bars.
+
 ## More
 
     polyclops deck.typ --watch           # reload on save, jump to the edited slide
     polyclops deck.typ --windowed        # start in a window, not full screen
     polyclops deck.typ --pdf deck.pdf    # export; GIFs show their first frame
     polyclops deck.typ --html deck.html  # export; plays in any browser
+    polyclops deck.typ --pptx deck.pptx  # export; slides as pictures, GIFs play
     polyclops main.typ --root ..         # project root, as in `typst --root`
     polyclops config                     # edit default settings
 
@@ -100,7 +113,7 @@ it, since it adds `gif` to the deck itself.
 
     sudo apt install build-essential pkg-config libssl-dev libfontconfig1-dev
 
-This builds the exports (`--html`, `--pdf`); there is no window on Linux yet.
+This builds the exports (`--html`, `--pptx`, `--pdf`); there is no window on Linux yet.
 
 ## License
 

@@ -16,9 +16,11 @@ anyhow = "1.0.105"
 base64 = "0.22"
 clap = { version = "4.6.4", features = ["derive"] }
 comemo = "0.5.1"
+image = { version = "0.25.10", default-features = false, features = ["png"] }
 lol_html = "3"
 notify = "8"
 percent-encoding = "2.3"
+rayon = "1.12"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 typst = "0.15.1"
@@ -26,7 +28,9 @@ typst-ide = "0.15.1"
 typst-kit = { version = "0.15.1", features = ["embedded-fonts", "scan-fonts", "system-files", "universe-packages", "system-downloader", "datetime", "emit-diagnostics"] }
 typst-layout = "0.15.1"
 typst-pdf = "0.15.1"
+typst-render = "0.15.1"
 typst-svg = "0.15.1"
+zip = { version = "9.10.1", default-features = false }
 
 # Webviews for `html-embed`. Not on Linux, where wry needs WebKitGTK and only
 # supports child webviews on X11; there the embed shows its placeholder.
