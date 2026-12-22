@@ -46,12 +46,13 @@
 'use strict';
 // Each slide is a <template>; only the current one is in the page. Files are
 // stored once, as base64 in <script id="asset-N">, however often they are used.
-(() => {
+const player = (() => {
   const $ = (id) => document.getElementById(id);
   const stage = $('stage');
-  const slides = [...document.querySelectorAll('template[data-ratio]')];
+  let slides = [...document.querySelectorAll('template[data-ratio]')];
   const urls = new Map();
   let current = -1;
+  let shown = null;
 
   function bytes(id) {
     const text = atob($('asset-' + id).textContent);
@@ -85,9 +86,24 @@
 
   function show(index) {
     index = Math.min(Math.max(index, 0), slides.length - 1);
-    if (index === current || !slides[index]) return;
+    if (!slides[index]) return;
     current = index;
-    const slide = document.importNode(slides[index].content, true);
+    if (slides[index] !== shown) attach(slides[index]);
+    $('count').textContent = `${index + 1} / ${slides.length}`;
+    try {
+      history.replaceState(null, '', '#' + (index + 1));
+    } catch { /* Not allowed in some embedded viewers; only the link is lost. */ }
+    // Get the next slide's images ready.
+    setTimeout(() => {
+      const next = slides[index + 1]?.content.querySelectorAll('image[data-asset]') ?? [];
+      for (const image of next) url(image.dataset.asset);
+    }, 50);
+  }
+
+  // Puts a slide in the page, which starts its GIFs and embeds.
+  function attach(template) {
+    shown = template;
+    const slide = document.importNode(template.content, true);
     for (const image of slide.querySelectorAll('image[data-asset]')) {
       image.setAttribute('href', url(image.dataset.asset));
     }
@@ -98,17 +114,8 @@
       link.setAttribute('target', '_blank');
       link.setAttribute('rel', 'noopener');
     }
-    stage.style.setProperty('--ratio', slides[index].dataset.ratio);
+    stage.style.setProperty('--ratio', template.dataset.ratio);
     stage.replaceChildren(slide);
-    $('count').textContent = `${index + 1} / ${slides.length}`;
-    try {
-      history.replaceState(null, '', '#' + (index + 1));
-    } catch { /* Not allowed in some embedded viewers; only the link is lost. */ }
-    // Get the next slide's images ready.
-    setTimeout(() => {
-      const next = slides[index + 1]?.content.querySelectorAll('image[data-asset]') ?? [];
-      for (const image of next) url(image.dataset.asset);
-    }, 50);
   }
 
   function fullscreen() {
@@ -122,9 +129,15 @@
     else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(name)) show(current - 1);
     else if (name === 'Home') show(0);
     else if (name === 'End') show(slides.length - 1);
-    else if (name === 'f' || name === 'F') fullscreen();
-    else return false;
+    else if (name === 'f' || name === 'F') player.fullscreen();
+    else return player.otherKey(name);
     return true;
+  }
+
+  // Whether a window is an embed on this slide or a frame inside one.
+  function inEmbed(source) {
+    while (source && source.parent !== window && source.parent !== source) source = source.parent;
+    return [...stage.querySelectorAll('iframe')].some((f) => f.contentWindow === source);
   }
 
   addEventListener('keydown', (e) => {
@@ -133,10 +146,7 @@
     if (key(e.key)) e.preventDefault();
   });
   addEventListener('message', (e) => {
-    const frames = [...stage.querySelectorAll('iframe')];
-    if (typeof e.data?.polyclopsKey === 'string' && frames.some((f) => f.contentWindow === e.source)) {
-      key(e.data.polyclopsKey);
-    }
+    if (typeof e.data?.polyclopsKey === 'string' && inEmbed(e.source)) key(e.data.polyclopsKey);
   });
   const fromHash = () => (parseInt(location.hash.slice(1), 10) || 1) - 1;
   addEventListener('hashchange', () => show(fromHash()));
@@ -159,7 +169,7 @@
   }, { passive: true });
   $('prev').onclick = () => show(current - 1);
   $('next').onclick = () => show(current + 1);
-  $('full').onclick = fullscreen;
+  $('full').onclick = () => player.fullscreen();
 
   // The bar and the mouse pointer show while the mouse moves.
   let idle;
@@ -169,8 +179,23 @@
     idle = setTimeout(() => document.body.classList.add('idle'), 2000);
   });
 
-  show(fromHash());
+  return {
+    fullscreen,
+    // Keys only the polyclops window has. Returns whether the key was used.
+    otherKey: () => false,
+    start: () => show(fromHash()),
+    templates: () => slides,
+    // Replaces the slides after a reload. A slide that stays the same template
+    // is left alone, so its GIFs and embeds go on, unless `again` is set.
+    replace(templates, index, again) {
+      slides = templates;
+      if (again) shown = null;
+      show(index ?? current);
+    },
+  };
 })();
+player.start();
 </script>
+{{live}}
 </body>
 </html>

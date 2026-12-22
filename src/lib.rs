@@ -6,6 +6,7 @@ mod config;
 mod export;
 mod gif;
 mod inline;
+mod player;
 mod viewer;
 mod watch;
 mod web;
