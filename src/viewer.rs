@@ -1,9 +1,9 @@
 //! The slideshow window.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryRecvError};
+use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,13 +13,12 @@ use eframe::egui::{
 };
 use image::AnimationDecoder;
 use image::codecs::gif::GifDecoder;
-use notify::event::ModifyKind;
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher as _};
 use typst::utils::{Scalar, hash128};
 use typst_render::RenderOptions;
 
 use crate::compile::{Compiled, Compiler, Placement};
 use crate::config::Config;
+use crate::watch::Watcher;
 use crate::web::{Embeds, Shown};
 
 /// How long the mouse must be still before the cursor is hidden in full screen.
@@ -35,13 +34,6 @@ const RESIZE_SETTLE: Duration = Duration::from_millis(150);
 
 /// How often to check for a new GIF frame that is not ready yet.
 const FRAME_POLL: Duration = Duration::from_millis(4);
-
-/// With `--watch`, how long the files must be quiet after a change before the
-/// deck reloads. A save can be a short burst of events (write, rename).
-const SAVE_SETTLE: Duration = Duration::from_millis(15);
-
-/// The longest a steady stream of changes can hold back a reload.
-const SAVE_SETTLE_MAX: Duration = Duration::from_millis(200);
 
 /// The whole texture.
 const FULL_UV: Rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
@@ -211,106 +203,6 @@ fn draw_gif(
     painter
         .with_clip_rect(clip)
         .image(texture, target, FULL_UV, Color32::WHITE);
-}
-
-/// Watches the files a deck uses on a background thread (with typst-kit's
-/// watcher, as `typst watch` does) and wakes the UI when one changes.
-///
-/// It watches the files' folders rather than the files, so a save that
-/// replaces a file (write a temporary file, rename it over) is seen too.
-/// Events that arrive while the deck compiles stay queued, so none are lost.
-struct Watcher {
-    notify: RecommendedWatcher,
-    dirs: HashSet<PathBuf>,
-    tx: Sender<WatchMsg>,
-    changed: Receiver<()>,
-}
-
-enum WatchMsg {
-    Files(Vec<PathBuf>),
-    Event(notify::Result<notify::Event>),
-}
-
-impl Watcher {
-    fn start(ctx: egui::Context, deps: Vec<PathBuf>) -> Result<Self> {
-        let (tx, rx) = mpsc::channel();
-        let (changed_tx, changed) = mpsc::channel();
-        let events = tx.clone();
-        let notify = notify::recommended_watcher(move |event| {
-            let _ = events.send(WatchMsg::Event(event));
-        })?;
-        thread::spawn(move || {
-            let mut files = HashSet::new();
-            // When the first change not yet reported came in.
-            let mut first: Option<Instant> = None;
-            loop {
-                let wait = first.map_or(Duration::MAX, |first| {
-                    SAVE_SETTLE.min(SAVE_SETTLE_MAX.saturating_sub(first.elapsed()))
-                });
-                match rx.recv_timeout(wait) {
-                    Ok(WatchMsg::Files(list)) => files = list.into_iter().collect(),
-                    Ok(WatchMsg::Event(Ok(event))) => {
-                        if is_change(event.kind) && event.paths.iter().any(|p| files.contains(p)) {
-                            first.get_or_insert_with(Instant::now);
-                        }
-                    }
-                    Ok(WatchMsg::Event(Err(e))) => eprintln!("polyclops: watching: {e}"),
-                    Err(RecvTimeoutError::Timeout) => {
-                        first = None;
-                        if changed_tx.send(()).is_err() {
-                            return;
-                        }
-                        ctx.request_repaint();
-                    }
-                    Err(RecvTimeoutError::Disconnected) => return,
-                }
-            }
-        });
-        let mut watcher = Self {
-            notify,
-            dirs: HashSet::new(),
-            tx,
-            changed,
-        };
-        watcher.watch(deps);
-        Ok(watcher)
-    }
-
-    /// Watches exactly these files from now on.
-    fn watch(&mut self, deps: Vec<PathBuf>) {
-        let dirs: HashSet<PathBuf> = deps
-            .iter()
-            .filter_map(|path| path.parent())
-            .map(Path::to_path_buf)
-            .collect();
-        for dir in self.dirs.difference(&dirs) {
-            let _ = self.notify.unwatch(dir);
-        }
-        for dir in dirs.difference(&self.dirs) {
-            if let Err(e) = self.notify.watch(dir, RecursiveMode::NonRecursive) {
-                eprintln!("polyclops: cannot watch {}: {e}", dir.display());
-            }
-        }
-        self.dirs = dirs;
-        // Fails only if the thread has stopped.
-        let _ = self.tx.send(WatchMsg::Files(deps));
-    }
-
-    /// True if a file changed since the last call.
-    fn changed(&self) -> bool {
-        self.changed.try_iter().count() > 0
-    }
-}
-
-/// Whether an event can change what a compile reads. Like `typst watch`, this
-/// ignores reads and metadata-only changes such as `touch`.
-const fn is_change(kind: EventKind) -> bool {
-    !matches!(
-        kind,
-        EventKind::Access(_)
-            | EventKind::Other
-            | EventKind::Modify(ModifyKind::Metadata(_) | ModifyKind::Other)
-    )
 }
 
 struct App {
@@ -577,7 +469,9 @@ pub fn run(input: PathBuf, root: Option<PathBuf>, settings: Config) -> Result<()
             })?;
             let embeds = Embeds::new(deck.root.clone());
             let watcher = if settings.watch {
-                Some(Watcher::start(cc.egui_ctx.clone(), deck.deps.clone())?)
+                let ctx = cc.egui_ctx.clone();
+                let wake = move || ctx.request_repaint();
+                Some(Watcher::start(wake, deck.deps.clone())?)
             } else {
                 None
             };

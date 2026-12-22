@@ -7,6 +7,7 @@ mod export;
 mod gif;
 mod inline;
 mod viewer;
+mod watch;
 mod web;
 
 use std::path::{Path, PathBuf};
