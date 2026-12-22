@@ -13,11 +13,14 @@ exclude = ["AGENTS.md", ".github/"]
 
 [dependencies]
 anyhow = "1.0.105"
+base64 = "0.22"
 clap = { version = "4.6.4", features = ["derive"] }
 comemo = "0.5.1"
 eframe = "0.38.1"
 image = { version = "0.25.10", default-features = false, features = ["gif"] }
+lol_html = "3"
 notify = "8"
+percent-encoding = "2.3"
 serde = { version = "1.0.230", features = ["derive"] }
 toml = "1.2.3"
 typst = "0.15.1"
@@ -26,11 +29,11 @@ typst-kit = { version = "0.15.1", features = ["embedded-fonts", "scan-fonts", "s
 typst-layout = "0.15.1"
 typst-pdf = "0.15.1"
 typst-render = "0.15.1"
+typst-svg = "0.15.1"
 
 # Webviews for `html-embed`. Not on Linux, where wry needs WebKitGTK and only
 # supports child webviews on X11; there the embed shows its placeholder.
 [target.'cfg(not(target_os = "linux"))'.dependencies]
-percent-encoding = "2.3"
 wry = "0.58"
 
 [lints.rust]

@@ -4,7 +4,7 @@ A Rust CLI that presents a Typst file as a slideshow in which GIFs play. PDFs
 cannot hold playing GIFs, so polyclops compiles the deck with the `typst`
 crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
 
-    polyclops deck.typ [--watch] [--windowed] [--root DIR] [--pdf out.pdf]
+    polyclops deck.typ [--watch] [--windowed] [--root DIR] [--pdf out.pdf] [--html out.html]
     polyclops init [DIR]       # write polyclops.typ so editors resolve `gif`
     polyclops config [--path]  # open (or locate) ~/.config/polyclops/config.toml
 
@@ -66,6 +66,16 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
    and only supports child webviews on X11): there `Embeds` is a stub and the
    slide shows the placeholder. Only the HTML file itself is watched, not the
    scripts or styles it loads.
+7. **HTML export** (`--html`, `src/export.rs`): one self-contained file. Each
+   page is a `typst_svg::svg` in a `<template>`; the player (`src/export.html`)
+   puts only the current one in the page. `typst-svg` embeds the *original*
+   bytes of images, so GIFs play and the `gif` markers are not needed.
+   `share_images` moves the base64 out of the SVGs so each file is stored once.
+   `src/gif.rs` makes GIFs loop forever and keeps short delays, as the viewer
+   does. Embeds are `srcdoc` iframes without `allow-same-origin`;
+   `src/inline.rs` replaces their references to project files with `data:` URLs
+   (`lol_html` for HTML, a small scanner for CSS) and collects warnings. Keys
+   an embed does not use come back by `postMessage`.
 
 ## Layout
 
@@ -76,6 +86,10 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
 - `src/compile.rs`: world, compiler, GIF markers, edit-to-page mapping, tests.
 - `src/viewer.rs`: window, key handling, GIF players, cursor hiding, watcher.
 - `src/web.rs`: HTML embed webviews (non-Linux) and the Linux stub.
+- `src/export.rs`, `src/export.html` (player), `src/inline.rs`, `src/gif.rs`:
+  HTML export.
+- `src/assets.rs`: finding project files by URL path, media types; used by both
+  `web.rs` and `inline.rs`.
 - `src/config.rs`, `src/prelude.typ`.
 - `examples/`: `demo.typ`, `fit.typ`, `html.typ` (with `anim.html`,
   `pulse.html`). `examples/polyclops.typ` is a
@@ -83,6 +97,9 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
 
 ## Things that will bite you
 
+- **Checking the HTML export:** `firefox --headless --screenshot` always shows a
+  GIF's first frame, even in a plain `<img>`. Use WebDriver BiDi screenshots.
+  Keep the player's keys in sync with `handle_keys` in `viewer.rs`.
 - **typst 0.15 API differs from older docs.** Fonts, files and packages come
   from `typst-kit` (`FontStore`, `FileStore`, `SystemFiles`); `FileId` is built
   from `RootedPath`; `PagedDocument` lives in `typst_layout`. Read the crate
@@ -126,7 +143,9 @@ crates, renders pages to bitmaps, and plays each GIF over a placeholder box.
 
 ## Not done / ideas
 
-- HTML embeds on Linux (needs WebKitGTK, GTK event pumping, X11 only).
+- HTML export: links between slides (`typst-svg` drops them), selectable text,
+  files that embeds load at run time.
+- HTML embeds in the viewer on Linux (needs WebKitGTK, GTK event pumping, X11 only).
 - Presenter view, speaker notes, slide overview.
 - A deck that fails to compile at start-up exits instead of showing the error in
   the window.

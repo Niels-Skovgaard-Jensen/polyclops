@@ -1,7 +1,11 @@
 //! polyclops: present Typst slideshows with playing GIFs.
 
+mod assets;
 mod compile;
 mod config;
+mod export;
+mod gif;
+mod inline;
 mod viewer;
 mod web;
 
@@ -11,7 +15,7 @@ use std::process::Command;
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Parser, Subcommand};
 
-use crate::compile::Compiler;
+use crate::compile::{Compiled, Compiler};
 use crate::config::Config;
 
 /// Present a Typst file as a slideshow. GIFs added with `#gif("a.gif")` play.
@@ -28,6 +32,10 @@ struct Cli {
     /// Also write a PDF (GIFs appear as their first frame) and exit.
     #[arg(long, value_name = "FILE")]
     pdf: Option<PathBuf>,
+    /// Also write one HTML file that plays in any browser (GIFs and HTML embeds
+    /// included) and exit.
+    #[arg(long, value_name = "FILE")]
+    html: Option<PathBuf>,
     /// Reload when the deck or any file it uses changes [config: watch].
     #[arg(long, num_args = 0..=1, default_missing_value = "true", value_name = "BOOL")]
     watch: Option<bool>,
@@ -114,6 +122,22 @@ fn open_in_editor(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn write_pdf(compiled: &Compiled, out: &Path) -> Result<()> {
+    let bytes = typst_pdf::pdf(&compiled.document, &typst_pdf::PdfOptions::default())
+        .map_err(|e| anyhow!("PDF export failed: {e:?}"))?;
+    std::fs::write(out, bytes).with_context(|| format!("writing {}", out.display()))
+}
+
+/// Writes the deck as one HTML file and says what will not work in it.
+fn write_html(compiled: &Compiled, input: &Path, out: &Path) -> Result<()> {
+    let name = input.file_stem().unwrap_or_default().to_string_lossy();
+    let export = export::html(compiled, &name)?;
+    for warning in &export.warnings {
+        eprintln!("polyclops: warning: {warning}");
+    }
+    std::fs::write(out, export.html).with_context(|| format!("writing {}", out.display()))
+}
+
 /// Runs the command line. Both binaries, `polyclops` and its short alias `po`,
 /// call this.
 ///
@@ -143,11 +167,14 @@ pub fn run() -> Result<()> {
         watch: cli.watch.unwrap_or(config.watch),
         follow_edits: cli.follow_edits.unwrap_or(config.follow_edits),
     };
-    if let Some(out) = cli.pdf {
+    if cli.pdf.is_some() || cli.html.is_some() {
         let compiled = Compiler::new(&input, cli.root.as_deref())?.compile()?;
-        let bytes = typst_pdf::pdf(&compiled.document, &typst_pdf::PdfOptions::default())
-            .map_err(|e| anyhow!("PDF export failed: {e:?}"))?;
-        std::fs::write(&out, bytes).with_context(|| format!("writing {}", out.display()))?;
+        if let Some(out) = cli.pdf {
+            write_pdf(&compiled, &out)?;
+        }
+        if let Some(out) = cli.html {
+            write_html(&compiled, &input, &out)?;
+        }
         return Ok(());
     }
     viewer::run(input, cli.root, settings)

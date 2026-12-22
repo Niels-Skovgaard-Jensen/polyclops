@@ -61,11 +61,27 @@ the page does not use still move the slides. PDF export shows a placeholder,
 or an image given as `poster: "still.png"`. Try `examples/html.typ`.
 macOS and Windows only for now; on Linux the slide shows the placeholder.
 
+## Export to HTML
+
+    polyclops deck.typ --html deck.html
+
+This writes one file that plays in any browser, also offline: GIFs play and
+HTML embeds are live (on Linux too). Send it by mail or put it on a web site.
+The keys are the same; clicking, swiping and links such as `deck.html#3` work
+too.
+
+The scripts, styles, images and fonts an embed loads are put in the file.
+What a script loads while it runs (`fetch("data.json")`, `import "./b.js"`) is
+not, and embeds cannot use `localStorage`. polyclops warns about files it had
+to leave out. Slide text cannot be selected, and links between slides do not
+work.
+
 ## More
 
     polyclops deck.typ --watch           # reload on save, jump to the edited slide
     polyclops deck.typ --windowed        # start in a window, not full screen
     polyclops deck.typ --pdf deck.pdf    # export; GIFs show their first frame
+    polyclops deck.typ --html deck.html  # export; plays in any browser
     polyclops main.typ --root ..         # project root, as in `typst --root`
     polyclops config                     # edit default settings
 

@@ -21,12 +21,13 @@ mod imp {
     use std::sync::mpsc::{self, Receiver, Sender};
 
     use eframe::egui;
-    use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+    use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
     use wry::dpi::{LogicalPosition, LogicalSize};
     use wry::http::{Request, Response, StatusCode, header::CONTENT_TYPE};
     use wry::{Rect, WebView, WebViewBuilder};
 
     use super::Shown;
+    use crate::assets;
 
     /// The URL scheme the pages are served from. Files come from the project
     /// root, so pages can load their own scripts, styles and images.
@@ -182,16 +183,11 @@ mod imp {
     /// Answers a request for `path` with the file from the project root, or
     /// 404 if it is missing or outside the root.
     fn serve(root: &Path, path: &str) -> Response<Cow<'static, [u8]>> {
-        let relative = percent_decode_str(path.trim_start_matches('/')).decode_utf8_lossy();
-        let file = root
-            .join(relative.as_ref())
-            .canonicalize()
-            .ok()
-            .filter(|file| file.starts_with(root));
-        let found = file.and_then(|file| Some((std::fs::read(&file).ok()?, file)));
+        let found = assets::find(root, root, path)
+            .and_then(|file| Some((std::fs::read(&file).ok()?, file)));
         let response = match found {
             Some((bytes, file)) => Response::builder()
-                .header(CONTENT_TYPE, mime(&file))
+                .header(CONTENT_TYPE, assets::mime(&file))
                 .body(Cow::Owned(bytes)),
             None => Response::builder()
                 .status(StatusCode::NOT_FOUND)
@@ -200,27 +196,10 @@ mod imp {
         response.unwrap_or_else(|_| Response::new(Cow::Borrowed(&[][..])))
     }
 
-    fn mime(file: &Path) -> &'static str {
-        let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("");
-        match ext.to_ascii_lowercase().as_str() {
-            "html" | "htm" => "text/html; charset=utf-8",
-            "js" | "mjs" => "text/javascript; charset=utf-8",
-            "css" => "text/css; charset=utf-8",
-            "json" => "application/json",
-            "svg" => "image/svg+xml",
-            "png" => "image/png",
-            "jpg" | "jpeg" => "image/jpeg",
-            "gif" => "image/gif",
-            "webp" => "image/webp",
-            "wasm" => "application/wasm",
-            "woff2" => "font/woff2",
-            "mp4" => "video/mp4",
-            _ => "application/octet-stream",
-        }
-    }
-
     #[cfg(test)]
     mod tests {
+        use percent_encoding::percent_decode_str;
+
         use super::*;
 
         #[test]
